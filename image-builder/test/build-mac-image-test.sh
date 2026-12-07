@@ -960,8 +960,11 @@ if command -v pacman >/dev/null 2>&1; then
   for repository in omarchy-candidates asahi-alarm core alarm aur omarchy-aarch64; do
     bsdtar -czf "$scratch/dbpath/sync/$repository.db" --files-from /dev/null
   done
+  # --arch aarch64: the image is aarch64. Architecture=auto on an x86_64
+  # pacman (this Mini) refuses those packages. The check is which repository
+  # wins, and it does not install anything.
   resolved() {
-    pacman --config "$1" --dbpath "$scratch/dbpath" --noconfirm -Sp --print-format '%r %v' hyprland 2>/dev/null
+    pacman --config "$1" --arch aarch64 --dbpath "$scratch/dbpath" --noconfirm -Sp --print-format '%r %v' hyprland 2>/dev/null
   }
   (
     candidates=$channel/candidates
@@ -1008,13 +1011,13 @@ if command -v pacman >/dev/null 2>&1; then
     'm1n1-neo|1.6.1.aurora16-1|%PROVIDES%\nm1n1=1.6.1.aurora16\n\n%CONFLICTS%\nm1n1\n\n'
   boot_db asahi-alarm 'm1n1|1.6.1-1|' 'uboot-asahi|2026.07.asahi2-1|' 'asahi-scripts|20260127.1-1|'
   {
-    printf '[options]\nArchitecture = auto\nSigLevel = Never\n'
+    printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n'
     for repository in omarchy-candidates omarchy asahi-alarm; do
       printf '[%s]\nServer = file:///nonexistent/%s\n' "$repository" "$repository"
     done
   } >"$scratch/boot.conf"
   boot_resolved() {
-    pacman --config "$scratch/boot.conf" --dbpath "$scratch/boot-dbpath" --noconfirm -Sp --print-format '%r %n' "$@" 2>&1 | sort
+    pacman --config "$scratch/boot.conf" --arch aarch64 --dbpath "$scratch/boot-dbpath" --noconfirm -Sp --print-format '%r %n' "$@" 2>&1 | sort
   }
   expected=$'asahi-alarm asahi-scripts\nomarchy-candidates m1n1-aurora\nomarchy-candidates omarchy-mac-boot\nomarchy-candidates uboot-aurora'
   [[ $(boot_resolved omarchy-candidates/m1n1-aurora omarchy-candidates/uboot-aurora omarchy-candidates/omarchy-mac-boot) == "$expected" ]] ||
@@ -1047,6 +1050,72 @@ fi
 ) || fail "the J700 boot payloads are missing or mismatched"
 pass "every image stages matched J700 board payloads from the canonical Stage 1 and rejects a missing one"
 
+# The edge SmartRoom image enrolls aura's raw stage 1, and refuses m1n1's
+# copy of the aura-raw.bin path. Stock images (profile release, no aura in
+# the SmartRoom repo) keep the path above.
+(
+  profile=smartroom
+  work=$scratch/aura-work
+  target=$scratch/aura-target
+  mkdir -p "$work" "$target/usr/share/aura/stage1" "$target/usr/share/m1n1-aurora/stage1" "$target/boot/efi/m1n1"
+  printf 'aura\nlinux-aurora\n' >"$work/smartroom-names"
+  [[ $(qualified m1n1-aurora linux-aurora | paste -sd' ' -) == "smartroom/aura smartroom/linux-aurora" ]] || exit 1
+  candidate_installed m1n1-aurora && exit 1
+  python3 "$here/builder/aura_stage1.py" --write-fixture "$target/usr/share/aura/stage1/aura-raw.bin"
+  printf 'assembled stage 2 with aura-try inside\n' >"$target/boot/efi/m1n1/boot.bin"
+  printf 'm1n1 raw that must not be enrolled\n' >"$target/usr/share/m1n1-aurora/stage1/m1n1-raw.bin"
+  stage_board_boot_payloads
+  [[ $AURA_FIRST_STAGE == 1 ]] || exit 1
+  cmp "$target/usr/share/aura/stage1/aura-raw.bin" "$target/boot/efi/aurora/stage1.bin" || exit 1
+  cmp "$target/usr/share/aura/stage1/aura-raw.bin" "$target/boot/efi/aurora/stage1-j700.bin" || exit 1
+  cmp "$target/boot/efi/m1n1/boot.bin" "$target/boot/efi/m1n1/boot-j700.bin" || exit 1
+  python3 "$here/builder/aura_stage1.py" --write-m1n1-fixture "$target/usr/share/aura/stage1/aura-raw.bin"
+  if (fail() { builder_fail "$@"; }; stage_board_boot_payloads) >/dev/null 2>&1; then
+    exit 1
+  fi
+  field() { :; }
+  AURA_FIRST_STAGE=1
+  OS_NAME="SmartRoom Firmware"
+  write_installer_data smartroomcontroller-firmware-test.zip "$scratch/aura-installer-data.json"
+  python3 - "$scratch/aura-installer-data.json" <<'PY' || exit 1
+import json, sys
+data = json.load(open(sys.argv[1]))
+os = data["os_list"][0]
+assert os["boot_object"] == "m1n1.bin" and os["next_object"] == "m1n1/boot.bin"
+assert os["aurora_stage1"] == {"kind": "common-raw-v1", "qualified_machines": {"j475cap": ["13.5"]}}
+assert "j475dap" not in os["aurora_stage1"]["qualified_machines"]
+PY
+) || fail "the edge image does not enroll an aura first stage for j475cap only"
+pass "an aura package in the SmartRoom repo stages aura stage 1 and qualifies only j475cap on 13.5"
+
+# SmartRoom does not install omarchy-settings. The edge pacman template is in
+# that package, which the build already accepted, and has to become pacman.conf.
+(
+  profile=smartroom
+  work=$scratch/pacman-work
+  target=$scratch/pacman-target
+  candidates=$scratch/pacman-candidates
+  mkdir -p "$work" "$target/etc" "$candidates/stage/usr/share/omarchy/default/pacman/aarch64-apple"
+  printf '[options]\n# edge template\n[omarchy]\nServer = https://pkgs.omarchy.org/edge/$arch\n' \
+    >"$candidates/stage/usr/share/omarchy/default/pacman/aarch64-apple/pacman-edge.conf"
+  printf '# edge mirrors\nServer = https://pkgs.omarchy.org/edge/$arch\n' \
+    >"$candidates/stage/usr/share/omarchy/default/pacman/aarch64-apple/mirrorlist-edge"
+  tar -cf "$candidates/settings.pkg.tar" -C "$candidates/stage" .
+  printf '%s\n' '{"packages":[{"name":"omarchy-settings-dev","role":"omarchy-settings","filename":"settings.pkg.tar"}]}' \
+    >"$candidates/import.json"
+  (fail() { builder_fail "$@"; }; write_installed_config)
+  grep -Fxq '# edge template' "$target/etc/pacman.conf" || exit 1
+  grep -Fxq '# edge mirrors' "$target/etc/pacman.d/mirrorlist" || exit 1
+  # A template already on the root (the stable helpers) wins over the package.
+  mkdir -p "$target/usr/share/omarchy/default/pacman/aarch64-apple"
+  printf '[options]\n# helpers template\n' >"$target/usr/share/omarchy/default/pacman/aarch64-apple/pacman-edge.conf"
+  printf '# helpers mirrors\n' >"$target/usr/share/omarchy/default/pacman/aarch64-apple/mirrorlist-edge"
+  (fail() { builder_fail "$@"; }; write_installed_config)
+  grep -Fxq '# helpers template' "$target/etc/pacman.conf" || exit 1
+  grep -Fxq '# helpers mirrors' "$target/etc/pacman.d/mirrorlist" || exit 1
+) || fail "a SmartRoom edge image does not install the settings package's pacman template"
+pass "a SmartRoom edge image installs the settings package's edge pacman template"
+
 # Base runtime requests must resolve to the same reviewed stack as Apple requests.
 (
   candidates=$scratch/runtime-inputs
@@ -1074,6 +1143,51 @@ pass "base and Apple runtime requests use the reviewed Mesa, Vulkan and bless pa
   [[ $(<"$scratch/runtime-transaction") == "-S omarchy-candidates/omarchy-dev hyprland omarchy-candidates/mesa-aurora omarchy-candidates/vulkan-aurora" ]]
 ) || fail "the runtime transaction does not carry the reviewed Mesa"
 pass "the runtime installs the reviewed Mesa and Vulkan"
+
+# linux-aurora depends on m1n1. aura conflicts with that package and does not
+# replace it, so the SmartRoom runtime has to install aura in the same
+# transaction. The Apple set then finds aura already installed.
+(
+  profile=smartroom
+  work=$scratch/runtime-aura
+  candidates=$scratch/runtime-aura-candidates
+  mkdir -p "$work" "$candidates" "$scratch/logs"
+  printf 'aura\nlinux-aurora\n' >"$work/smartroom-names"
+  printf '%s\n' '{"packages":[{"name":"mesa-aurora"},{"name":"vulkan-aurora"}]}' >"$candidates/import.json"
+  mount_api() { :; }
+  unmount_api() { :; }
+  target_pacman() { printf '%s\n' "$*" >"$scratch/runtime-aura-transaction"; }
+  base_names=(smartroom/linux-aurora)
+  install_runtime
+  [[ $(<"$scratch/runtime-aura-transaction") == "-S smartroom/linux-aurora omarchy-candidates/mesa-aurora omarchy-candidates/vulkan-aurora smartroom/aura" ]]
+  profile=
+  install_runtime
+  [[ $(<"$scratch/runtime-aura-transaction") == "-S omarchy smartroom/linux-aurora omarchy-candidates/mesa-aurora omarchy-candidates/vulkan-aurora" ]]
+) || fail "the SmartRoom runtime does not install aura with linux-aurora"
+pass "the SmartRoom runtime installs aura with linux-aurora"
+
+# aurora-scripts is already installed with aura. The Apple set must name that
+# package, not asahi-scripts, or pacman asks to remove aurora-scripts.
+(
+  profile=smartroom
+  work=$scratch/apple-aura
+  candidates=$scratch/apple-aura-candidates
+  mkdir -p "$work" "$candidates" "$scratch/logs"
+  printf 'aura\n' >"$work/smartroom-names"
+  printf '%s\n' '{"packages":[]}' >"$candidates/import.json"
+  apple_names=()
+  mount_api() { :; }
+  unmount_api() { :; }
+  pacman() { printf 'aurora-scripts 20261023-1\n'; }
+  target_pacman() { printf '%s\n' "$*" >"$scratch/apple-aura-transaction"; }
+  install_apple_set
+  txn=$(<"$scratch/apple-aura-transaction")
+  [[ $txn == *" aurora-scripts "* || $txn == *" aurora-scripts" ]] || exit 1
+  [[ $txn != *"asahi-scripts"* ]] || exit 1
+  profile=
+  [[ $(platform_targets | paste -sd' ' -) == "mkinitcpio limine limine-snapper-sync asahi-scripts asahi-fwextract" ]]
+) || fail "the SmartRoom Apple set still names asahi-scripts after aura installed aurora-scripts"
+pass "the SmartRoom Apple set names aurora-scripts, not asahi-scripts"
 
 # The container starts without python3; the inputs check (channel_set.py lane)
 # runs only once the toolchain is in place.

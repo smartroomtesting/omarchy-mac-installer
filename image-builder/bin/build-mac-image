@@ -68,7 +68,7 @@ TOOLCHAIN=(pacman arch-install-scripts btrfs-progs e2fsprogs dosfstools libarchi
 
 usage() {
   cat <<'USAGE'
-Usage: bin/build-mac-image --inputs FILE [--candidates DIR] [--cache DIR] [--lab-access DIR] [--recovery-app DIR] [--dry-run] OUT
+Usage: bin/build-mac-image --inputs FILE [--candidates DIR] [--cache DIR] [--lab-access DIR] [--recovery-app DIR] [--smartroom DIR] [--dry-run] OUT
 
 Builds the Apple Silicon image for the candidate set in DIR from the inputs
 record FILE (bin/mac-image-inputs resolve) into the empty or missing directory
@@ -94,6 +94,21 @@ over SSH after the first boot. IMAGE and PROVENANCE record profile=lab, and the
 inspection holds the image to exactly that overlay; any other image refuses it.
 A lab image is built from a candidate set only, never from a channel record.
 
+--smartroom DIR (SmartRoom fork only, see CARRY.md) builds the headless
+SmartRoom Firmware image from the same channel record: no omarchy runtime,
+settings or desktop. DIR holds repo/ (a pacman repository "smartroom" signed by
+the key in key.asc, fingerprint in key.fpr: our omarchy-mac-boot and
+smartroom-omarchy-helpers), packages (what the image installs instead of the
+runtime's lists), apple-drop (names left out of the runtime's Apple list) and
+setup/ (setup/run is run in the image root before the initramfs is built). The
+boot chain, first boot and @factory are the stock image's. With DIR/release
+(version=, url=) the image is that release: every installed package, with its
+publisher's signature, goes into OUT/release/VERSION as the signed repository
+[smartroom-release], the image's pacman.conf names only that repository at URL,
+and the repository database is signed on this host with the key.fpr key (its
+secret key must be in this host's GnuPG). Without it the image follows the
+channel (a dev build).
+
 Needs docker, curl, gpg, python3, bsdtar and sha256sum on the host. As root or
 with passwordless sudo, it hides its loop devices from desktop automounters
 while it runs (a transient udev rule); otherwise it refuses to run beside one.
@@ -116,7 +131,39 @@ sha256_of() {
 }
 
 # ── host ───────────────────────────────────────────────────────────────────
-host_work="" host_image="" host_docker="" loop_rule=""
+host_work="" host_image="" host_docker="" loop_rule="" release_signer_pid=""
+
+# SmartRoom release (fork only): the container asks for signatures by writing
+# the file names to OUT/release/VERSION/.sign-request; this signs them with
+# KEY in this host's GnuPG (the secret key stays here) and answers .signed, or
+# .sign-failed. Only plain file names inside that directory are signed.
+release_signer() {
+  local out=$1 key=$2 request dir name ok
+  while :; do
+    for request in "$out"/release/*/.sign-request; do
+      [[ -f $request ]] || continue
+      dir=${request%/.sign-request} ok=true
+      while read -r name; do
+        if [[ ! $name =~ ^[A-Za-z0-9][A-Za-z0-9._+:-]*$ || ! -f $dir/$name || -L $dir/$name ]] ||
+          ! gpg --batch --yes --local-user "$key" --detach-sign --output "$dir/$name.sig" "$dir/$name" 2>>"$out/release-signing.log"; then
+          echo "build-mac-image: could not sign ${name@Q} for the release" >&2
+          ok=false
+          break
+        fi
+      done <"$request"
+      rm -f "$request"
+      if $ok; then : >"$dir/.signed"; else : >"$dir/.sign-failed"; fi
+    done
+    sleep 1
+  done
+}
+
+stop_release_signer() {
+  [[ -n $release_signer_pid ]] || return 0
+  kill "$release_signer_pid" 2>/dev/null || true
+  wait "$release_signer_pid" 2>/dev/null || true
+  release_signer_pid=""
+}
 
 # On an interruption: docker stop reaches the container's own traps, which
 # unmount and detach; its loop devices also clear themselves once it is gone.
@@ -170,6 +217,7 @@ show_loop_devices() {
 
 host_cleanup() {
   stop_build
+  stop_release_signer
   show_loop_devices
   if [[ -n $host_work ]]; then
     chmod -R u+w "$host_work" 2>/dev/null || true
@@ -213,11 +261,11 @@ import_channel_set() {
 }
 
 host_main() {
-  local inputs="" candidates="" cache="" lab_access="" recovery_app="" out commit status clean=true started=$SECONDS dry_run=false
-  local cache_mounts=() lab_mounts=() recovery_mounts=() kind recovery_digest
+  local inputs="" candidates="" cache="" lab_access="" recovery_app="" smartroom="" out commit status clean=true started=$SECONDS dry_run=false
+  local cache_mounts=() lab_mounts=() recovery_mounts=() smartroom_mounts=() kind recovery_digest
   while (($#)); do
     case $1 in
-      --inputs|--candidates|--cache|--lab-access|--recovery-app)
+      --inputs|--candidates|--cache|--lab-access|--recovery-app|--smartroom)
         (($# > 1)) && [[ -n $2 ]] || usage_error "$1 requires a value"
         case $1 in
           --inputs) inputs=$2 ;;
@@ -225,6 +273,7 @@ host_main() {
           --cache) cache=$2 ;;
           --lab-access) lab_access=$2 ;;
           --recovery-app) recovery_app=$2 ;;
+          --smartroom) smartroom=$2 ;;
         esac
         shift 2
         ;;
@@ -258,6 +307,19 @@ host_main() {
     python3 "$ROOT/builder/lab_access.py" validate "$lab_access" >/dev/null || fail "--lab-access is not lab access"
     lab_access=$(cd -- "$lab_access" && pwd)
     lab_mounts=(-v "$lab_access:/lab-access:ro")
+  fi
+  if [[ -n $smartroom ]]; then
+    [[ -z $lab_access ]] || fail "--smartroom and --lab-access are separate images"
+    [[ -f $smartroom/repo/smartroom.db && -f $smartroom/key.asc && -f $smartroom/key.fpr && -f $smartroom/packages &&
+      -f $smartroom/apple-drop && -x $smartroom/setup/run ]] || fail "--smartroom names no SmartRoom build directory"
+    smartroom=$(cd -- "$smartroom" && pwd)
+    smartroom_mounts=(-v "$smartroom:/smartroom:ro")
+    if [[ -f $smartroom/release ]]; then
+      python3 "$ROOT/builder/release_repo.py" check-release "$smartroom/release" >/dev/null ||
+        fail "$smartroom/release names no release (version=, url=)"
+      gpg --batch --list-secret-keys "$(<"$smartroom/key.fpr")" >/dev/null 2>&1 ||
+        fail "a release is signed on the build host: its GnuPG has no secret key $(<"$smartroom/key.fpr")"
+    fi
   fi
 
   host_work=$(mktemp -d)
@@ -295,6 +357,7 @@ host_main() {
   if $dry_run; then
     echo "Would build the Apple Silicon image of $(sed -n 's/^set=//p' "$host_work/import.txt") from $inputs into $out"
     [[ -z $lab_access ]] || { echo "as a lab test image:"; python3 "$ROOT/builder/lab_access.py" validate "$lab_access"; }
+    [[ -z $smartroom ]] || echo "as the SmartRoom Firmware image from $smartroom"
     cat "$host_work/import.txt"
     return 0
   fi
@@ -329,12 +392,17 @@ host_main() {
   rm -f "$host_work/rootfs.tar.gz"
 
   hide_loop_devices
+  if [[ -n $smartroom && -f $smartroom/release ]]; then
+    release_signer "$out" "$(<"$smartroom/key.fpr")" &
+    release_signer_pid=$!
+  fi
   # /work is an anonymous volume: loop devices need a real filesystem under
   # them, and --rm removes it with the container. In the background, so an
   # interruption reaches the traps above at once.
   docker run --rm --cidfile "$host_work/cid" --privileged --platform linux/arm64 \
     -v "$ROOT:/src:ro" -v "$inputs:/inputs:ro" -v "$host_work/candidates:/candidates:ro" \
-    -v "$host_work/dbs:/dbs:ro" -v "$out:/out" -v /work "${cache_mounts[@]}" "${lab_mounts[@]}" "${recovery_mounts[@]}" \
+    -v "$host_work/dbs:/dbs:ro" -v "$out:/out" -v /work "${cache_mounts[@]}" "${lab_mounts[@]}" "${recovery_mounts[@]}" "${smartroom_mounts[@]}" \
+    -e MAC_IMAGE_HOST_UID="$(id -u)" -e MAC_IMAGE_HOST_GID="$(id -g)" \
     -e MAC_IMAGE_BUILDER_COMMIT="$commit" \
     -e MAC_IMAGE_BUILDER_CLEAN="$clean" \
     -e MAC_IMAGE_BUILDER_IMAGE="$(docker image inspect --format '{{.Id}}' "$host_image")" \
@@ -344,6 +412,7 @@ host_main() {
   wait "$host_docker" || fail "the build failed (logs in $out/logs)"
   host_docker=""
   rm -f "$host_work/cid"
+  stop_release_signer
   echo "Built the Apple Silicon image in $((SECONDS - started))s:"
   ls -l "$out"
 }
@@ -360,7 +429,16 @@ apple_names=()
 lane=""
 test_image_pin=""
 profile=release
+# Set by stage_board_boot_payloads when the SmartRoom repo's aura package
+# supplied the raw first stage. write_installer_data reads it.
+AURA_FIRST_STAGE=0
 lab_access_dir=/lab-access
+smartroom_dir=/smartroom
+# A SmartRoom release's repository and the package cache it is staged from.
+release_root=/out/release
+package_cache=/cache
+# The OS name the Mac's startup picker, the stub volume and the Limine entry show.
+OS_NAME=Omarchy
 lab_access_sha256=""
 package_set_digest=""
 built=""
@@ -440,6 +518,7 @@ repository_order=(asahi-alarm core extra alarm aur omarchy)
 # candidate set: name, pinned sha256 (none for the set) and remote server.
 repositories() {
   local repository
+  [[ $profile != smartroom ]] || printf 'smartroom - -\n'
   printf 'omarchy-candidates - -\n'
   for repository in "${repository_order[@]}"; do
     case $repository in
@@ -480,7 +559,7 @@ read_repository_order() {
 prepare_toolchain() {
   local repository sha server
   {
-    printf '[options]\nArchitecture = aarch64\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n'
+    printf '[options]\nArchitecture = aarch64\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Required\n'
     printf 'ParallelDownloads = 5\nCacheDir = /cache/\nDisableSandboxFilesystem\nDisableSandboxSyscalls\n'
     for repository in core extra alarm aur; do
       printf '\n[%s]\nServer = %s\n' "$repository" "$(field alarm_server)"
@@ -498,11 +577,17 @@ prepare_toolchain() {
     >>"$logs/toolchain.log" 2>&1 || fail "could not install the build tools (logs/toolchain.log)"
 
   fetch \
-    --output "$work/$ASAHI_KEYRING_FILE" "$(field asahi_alarm_server)/$ASAHI_KEYRING_FILE" ||
-    fail "could not download $ASAHI_KEYRING_FILE"
+    --output "$work/$ASAHI_KEYRING_FILE" "$(field asahi_alarm_server)/$ASAHI_KEYRING_FILE" \
+    --output "$work/$ASAHI_KEYRING_FILE.sig" "$(field asahi_alarm_server)/$ASAHI_KEYRING_FILE.sig" ||
+    fail "could not download $ASAHI_KEYRING_FILE and its signature"
   [[ $(sha256_of "$work/$ASAHI_KEYRING_FILE") == "$ASAHI_KEYRING_SHA256" ]] || fail "$ASAHI_KEYRING_FILE changed"
-  pacman -U --noconfirm --config <(sed 's/^LocalFileSigLevel = .*/LocalFileSigLevel = Never/' /etc/pacman.conf) \
-    "$work/$ASAHI_KEYRING_FILE" >>"$logs/toolchain.log" 2>&1 && pacman-key --populate asahi-alarm >>"$logs/toolchain.log" 2>&1 ||
+  # SmartRoom: the key comes from the pinned archive, and pacman still checks
+  # the archive's own signature (LocalFileSigLevel = Required) as it installs it.
+  bsdtar -xOf "$work/$ASAHI_KEYRING_FILE" usr/share/pacman/keyrings/asahi-alarm.gpg >"$work/asahi-alarm.gpg" ||
+    fail "$ASAHI_KEYRING_FILE has no asahi-alarm.gpg"
+  trust_key "$work/asahi-alarm.gpg" "$ASAHI_KEY" "the Asahi ALARM key"
+  pacman -U --noconfirm "$work/$ASAHI_KEYRING_FILE" >>"$logs/toolchain.log" 2>&1 &&
+    pacman-key --populate asahi-alarm >>"$logs/toolchain.log" 2>&1 ||
     fail "could not trust the Asahi ALARM keyring (logs/toolchain.log)"
   pacman-key --finger "$ASAHI_KEY" >/dev/null 2>&1 || fail "the Asahi ALARM keyring does not hold $ASAHI_KEY"
 
@@ -510,6 +595,8 @@ prepare_toolchain() {
   # candidate archive's signature again as it installs it. The image never
   # carries this key, and a channel build never trusts it.
   trust_key "$ROOT/builder/keys/omarchy-repository.gpg" "$OMARCHY_REPOSITORY_KEY" "the Omarchy repository key"
+  [[ $profile != smartroom ]] ||
+    trust_key "$smartroom_dir/key.asc" "$(<"$smartroom_dir/key.fpr")" "the SmartRoom package key"
   [[ $(set_kind) == channel ]] ||
     trust_key "$ROOT/builder/candidate-trust/public.asc" "$CANDIDATE_KEY" "the candidate test key"
 }
@@ -530,7 +617,7 @@ prepare_repositories() {
   local name sha server archive archives=()
   mkdir -p "$repos/omarchy-candidates" "$repos/omarchy-aarch64"
   while read -r name sha server; do
-    [[ $name != omarchy-candidates ]] || continue
+    [[ $name != omarchy-candidates && $name != smartroom ]] || continue
     mkdir -p "$repos/$name"
     verify_database "/dbs/$name.db" "$sha"
     cp "/dbs/$name.db" "$repos/$name/$name.db"
@@ -544,6 +631,12 @@ prepare_repositories() {
   rm -f "$repos/omarchy-candidates/omarchy-candidates.db"
   cp "$repos/omarchy-candidates/omarchy-candidates.db.tar.gz" "$repos/omarchy-candidates/omarchy-candidates.db"
   bsdtar -czf "$repos/omarchy-aarch64/omarchy-aarch64.db" --files-from /dev/null
+  if [[ $profile == smartroom ]]; then
+    mkdir -p "$repos/smartroom"
+    cp -L "$smartroom_dir"/repo/* "$repos/smartroom/"
+    bsdtar -xOf "$repos/smartroom/smartroom.db" '*/desc' | awk '/^%NAME%$/ { getline; print }' >"$work/smartroom-names"
+    [[ -s $work/smartroom-names ]] || fail "the SmartRoom repository is empty"
+  fi
 }
 
 # The pacman configuration a transaction installs from: the candidate set
@@ -552,7 +645,7 @@ prepare_repositories() {
 # refreshed. CACHE is where archives land.
 render_config() {
   local serve=$1 cache=$2 name sha server
-  printf '[options]\nArchitecture = aarch64\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n'
+  printf '[options]\nArchitecture = aarch64\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Required\n'
   printf 'ParallelDownloads = 5\nCacheDir = %s/\nDisableSandboxFilesystem\nDisableSandboxSyscalls\n' "$cache"
   while read -r name sha server; do
     if [[ $server == - ]]; then
@@ -625,7 +718,7 @@ place_databases() {
 verify_synced_databases() {
   local name sha server
   while read -r name sha server; do
-    if [[ $name == omarchy-candidates ]]; then
+    if [[ $name == omarchy-candidates || $name == smartroom ]]; then
       cmp -s "$repos/$name/$name.db" "$target/var/lib/pacman/sync/$name.db" ||
         fail "the candidate database changed during the build"
     else
@@ -784,12 +877,19 @@ read_apple_list() {
     fail "the runtime ships no Apple package list (omarchy-aarch64-apple.packages, omarchy-apple-silicon.packages or omarchy-apple.packages)"
   text=$(bsdtar -xOf "$archive" "$list") || fail "could not read the runtime's ${list##*/}"
   mapfile -t apple_names < <(awk 'NF && $1 !~ /^#/ { print $1 }' <<<"$text")
+  if [[ $profile == smartroom ]]; then
+    mapfile -t apple_names < <(printf '%s\n' "${apple_names[@]}" | grep -Fvx -f <(awk 'NF && $1 !~ /^#/ { print $1 }' "$smartroom_dir/apple-drop"))
+  fi
   ((${#apple_names[@]})) || fail "the runtime's ${list##*/} names no package"
 }
 
 # What omarchy-pkg-defaults composes before the Apple list: the base list, then
 # the aarch64 additions of a runtime that ships them.
 runtime_lists() {
+  if [[ $profile == smartroom ]]; then
+    awk 'NF && $1 !~ /^#/ { print $1 }' "$smartroom_dir/packages"
+    return 0
+  fi
   runtime_list base
   if bsdtar -tf "$candidates/$(candidate_archive omarchy)" usr/share/omarchy/install/omarchy-aarch64.packages \
     >/dev/null 2>&1; then
@@ -800,6 +900,19 @@ runtime_lists() {
 qualified() {
   local name package replacement
   for name in "$@"; do
+    # The boot package in the channel set is still named m1n1-aurora. On the
+    # edge image the SmartRoom repo ships aura under its own name, and that
+    # package provides m1n1. Match the name before the generic repo check:
+    # "aura" is not "m1n1-aurora", so the check below would miss it.
+    if [[ $profile == smartroom && $name == m1n1-aurora && -f $work/smartroom-names ]] &&
+      grep -Fxq aura "$work/smartroom-names"; then
+      printf 'smartroom/aura\n'
+      continue
+    fi
+    if [[ $profile == smartroom ]] && grep -Fxq "$name" "$work/smartroom-names"; then
+      printf 'smartroom/%s\n' "$name"
+      continue
+    fi
     replacement=$name
     case $name in
       uboot-asahi) replacement=uboot-aurora ;;
@@ -840,6 +953,21 @@ available_base() {
   printf '%s\n' "${unavailable[@]}" >"$work/unavailable"
 }
 
+# Names the Apple transaction installs from PLATFORM_PACKAGES. aura's
+# aurora-scripts replaces asahi-scripts and is already installed with the
+# runtime. Naming asahi-scripts again asks pacman to remove aurora-scripts.
+platform_targets() {
+  local name
+  for name in "${PLATFORM_PACKAGES[@]}"; do
+    if [[ $name == asahi-scripts && $profile == smartroom && -f $work/smartroom-names ]] &&
+      grep -Fxq aura "$work/smartroom-names"; then
+      printf 'aurora-scripts\n'
+      continue
+    fi
+    printf '%s\n' "$name"
+  done
+}
+
 # The whole package set, resolved against the pinned databases before anything
 # installs: every candidate comes from [omarchy-candidates], no refused package
 # is pulled in, and the set resolves at all.
@@ -851,22 +979,56 @@ precheck_transaction() {
       "$candidates/import.json" >/dev/null || fail "Aurora support package is missing: $name"
   done
   available_base
-  resolved=$(target_pacman -Sp --print-format '%r %n %v' "${BOOTSTRAP[@]}" "${PLATFORM_PACKAGES[@]}" \
-    "$(qualified omarchy)" "$(qualified omarchy-settings)" "${base_names[@]}" $(qualified "${APPLE_AUDIO[@]}") \
+  resolved=$(target_pacman -Sp --print-format '%r %n %v' "${BOOTSTRAP[@]}" $(platform_targets) \
+    $(runtime_roles) "${base_names[@]}" $(qualified "${APPLE_AUDIO[@]}") \
     $(qualified "${apple_names[@]}" $(candidate_names boot) $(candidate_names support)) 2>>"$logs/precheck.log") ||
     fail "the package set does not resolve against the pinned databases (logs/precheck.log)"
   printf '%s\n' "$resolved" >"$logs/precheck.log"
   while read -r name; do
+    candidate_installed "$name" || continue
     grep -Eq "^omarchy-candidates $name " <<<"$resolved" || fail "$name does not resolve from the candidate set"
   done < <(jq -r '.packages[].name' "$candidates/import.json")
   for refused in $(jq -r '.refused_packages[]' "$ROOT/builder/candidate-trust/policy.json"); do
+    # policy.json refuses the name aura because the published channel package
+    # is the old 0.1.0 loader, which the installer will not enroll. The edge
+    # image installs aura only from the SmartRoom repo, and still refuses the
+    # channel's copy.
+    if [[ $profile == smartroom && $refused == aura && -f $work/smartroom-names ]] &&
+      grep -Fxq aura "$work/smartroom-names"; then
+      if grep -Eq '^(omarchy-candidates|omarchy) aura ' <<<"$resolved"; then
+        fail "the package set pulls in the channel aura, not the SmartRoom aura"
+      fi
+      continue
+    fi
     ! grep -Eq "^[^ ]+ $refused " <<<"$resolved" || fail "the package set pulls in the refused $refused"
   done
 }
 
+# The runtime and settings packages the image installs: none in the SmartRoom
+# profile, which has no desktop (smartroom-omarchy-helpers carries the few
+# runtime files the boot package reads).
+runtime_roles() {
+  [[ $profile == smartroom ]] || qualified omarchy omarchy-settings
+}
+
+# Whether the image installs the candidate set's package NAME: the SmartRoom
+# profile leaves out the runtime, the settings, what apple-drop names and what
+# its own repository replaces.
+candidate_installed() {
+  [[ $profile == smartroom ]] || return 0
+  case $1 in omarchy | omarchy-settings | omarchy-dev | omarchy-settings-dev) return 1 ;; esac
+  # aura replaces m1n1-aurora by name. The channel package stays in the set
+  # and is recorded as not installed.
+  if [[ $1 == m1n1-aurora && -f $work/smartroom-names ]] && grep -Fxq aura "$work/smartroom-names"; then
+    return 1
+  fi
+  ! grep -Fxq "$1" "$work/smartroom-names" &&
+    ! awk 'NF && $1 !~ /^#/ { print $1 }' "$smartroom_dir/apple-drop" | grep -Fxq "$1"
+}
+
 install_settings() {
   mount_api
-  target_pacman -S "${BOOTSTRAP[@]}" "$(qualified omarchy-settings)" >>"$logs/install.log" 2>&1 ||
+  target_pacman -S "${BOOTSTRAP[@]}" $([[ $profile == smartroom ]] || qualified omarchy-settings) >>"$logs/install.log" 2>&1 ||
     fail "could not install the base system and omarchy-settings (logs/install.log)"
   unmount_api
 }
@@ -876,8 +1038,8 @@ install_settings() {
 image_profile() {
   local candidate_only
   candidate_only=$(jq -r '.candidate_only' "$candidates/import.json") || return 1
-  if [[ $profile == lab ]]; then
-    echo lab
+  if [[ $profile == lab || $profile == smartroom ]]; then
+    echo "$profile"
   elif [[ $candidate_only == true ]]; then
     echo test
   else
@@ -902,7 +1064,7 @@ write_image_target() {
     # A channel image names its set and the channel database it came from.
     set_name=$(field channel_set)
     source_commit=$(field omarchy_db_sha256)
-    [[ $set_name =~ ^[A-Za-z0-9._-]+$ && $source_commit =~ ^[0-9a-f]{64}$ && $image_profile == release ]] ||
+    [[ $set_name =~ ^[A-Za-z0-9._-]+$ && $source_commit =~ ^[0-9a-f]{64}$ && $image_profile =~ ^(release|smartroom)$ ]] ||
       fail "the inputs name no channel set and database for the image target"
     printf -v set_lines 'channel_set=%s\nchannel_db_sha256=%s' "$set_name" "$source_commit"
   else
@@ -979,13 +1141,19 @@ require_build_identity() {
 }
 
 install_runtime() {
-  local graphics=()
+  local graphics=() boot=()
   # The reviewed Aurora Mesa must be a target here: it then satisfies the
   # desktop's mesa dependency, so stock mesa never installs. The Apple set
   # cannot replace it later without answering a conflict prompt.
+  # aura is the same shape. linux-aurora depends on m1n1, and aura conflicts
+  # with that package without replacing it. A later transaction stops at the
+  # prompt. aura has to be a target here so the stock package never installs.
   mapfile -t graphics < <(qualified mesa-aurora vulkan-aurora)
+  if [[ $profile == smartroom && -f $work/smartroom-names ]] && grep -Fxq aura "$work/smartroom-names"; then
+    mapfile -t boot < <(qualified m1n1-aurora)
+  fi
   mount_api
-  target_pacman -S "$(qualified omarchy)" "${base_names[@]}" "${graphics[@]}" >>"$logs/install.log" 2>&1 ||
+  target_pacman -S $([[ $profile == smartroom ]] || qualified omarchy) "${base_names[@]}" "${graphics[@]}" "${boot[@]}" >>"$logs/install.log" 2>&1 ||
     fail "could not install the runtime (logs/install.log)"
   unmount_api
 }
@@ -993,11 +1161,12 @@ install_runtime() {
 install_apple_set() {
   local installed name version
   mount_api
-  target_pacman -S $(qualified "${apple_names[@]}" $(candidate_names boot) $(candidate_names support)) "${PLATFORM_PACKAGES[@]}" \
+  target_pacman -S $(qualified "${apple_names[@]}" $(candidate_names boot) $(candidate_names support)) $(platform_targets) \
     $(qualified "${APPLE_AUDIO[@]}") >>"$logs/install.log" 2>&1 || fail "could not install the Apple set (logs/install.log)"
   unmount_api
   installed=$(pacman --dbpath "$target/var/lib/pacman" -Q)
   while read -r name version; do
+    candidate_installed "$name" || continue
     grep -Fxq "$name $version" <<<"$installed" || fail "$name $version from the candidate set is not installed"
   done < <(jq -r '.packages[] | "\(.name) \(.version)"' "$candidates/import.json")
   ! grep -Eq '^linux-asahi ' <<<"$installed" || fail "linux-asahi is installed beside $KERNEL"
@@ -1051,10 +1220,51 @@ write_installed_config() {
   mirrorlist=$templates/aarch64-apple/mirrorlist-$channel
   [[ -f $mirrorlist ]] || mirrorlist=$templates/aarch64/mirrorlist-$channel
   [[ -f $mirrorlist ]] || mirrorlist=$templates/mirrorlist-aarch64
+  # SmartRoom does not install omarchy-settings, so its helpers are the only
+  # templates on the root. They carry the stable channel. An edge image takes
+  # the template the build already accepted from the settings package.
+  if [[ $profile == smartroom && ! -f $repositories/pacman-$channel.conf ]]; then
+    local archive member staged
+    archive=$candidates/$(candidate_archive omarchy-settings)
+    member=usr/share/omarchy/default/pacman/aarch64-apple/pacman-$channel.conf
+    [[ -f $archive && $(bsdtar -tvf "$archive" "$member" 2>/dev/null) == -* ]] ||
+      fail "the image ships no Apple Silicon pacman configuration for $channel"
+    staged=$work/channel-pacman
+    rm -rf "$staged"
+    mkdir -p "$staged"
+    bsdtar -xOf "$archive" "$member" >"$staged/pacman-$channel.conf"
+    [[ -s $staged/pacman-$channel.conf ]] ||
+      fail "the image ships no Apple Silicon pacman configuration for $channel"
+    member=usr/share/omarchy/default/pacman/aarch64-apple/mirrorlist-$channel
+    if [[ $(bsdtar -tvf "$archive" "$member" 2>/dev/null) == -* ]]; then
+      bsdtar -xOf "$archive" "$member" >"$staged/mirrorlist-$channel"
+      [[ -s $staged/mirrorlist-$channel ]] && mirrorlist=$staged/mirrorlist-$channel
+    fi
+    repositories=$staged
+  fi
   [[ -f $repositories/pacman-$channel.conf ]] || fail "the image ships no Apple Silicon pacman configuration for $channel"
   [[ -f $mirrorlist ]] || fail "the runtime ships no aarch64 mirror list for $channel"
+  # A SmartRoom release takes the template's options only: its one repository
+  # is the release's, named in /etc/pacman.d/smartroom-release.
+  if smartroom_release; then
+    python3 "$ROOT/builder/release_repo.py" config "$repositories/pacman-$channel.conf" >"$work/pacman.conf" ||
+      fail "could not write the release's pacman configuration"
+    install -m 0644 "$work/pacman.conf" "$target/etc/pacman.conf"
+    mkdir -p "$target/etc/pacman.d"
+    python3 "$ROOT/builder/release_repo.py" mirror "$(release_field version)" "$(release_field url)" \
+      >"$work/smartroom-release" || fail "could not write the release's mirror file"
+    install -m 0644 "$work/smartroom-release" "$target/etc/pacman.d/smartroom-release"
+    install -m 0644 "$mirrorlist" "$target/etc/pacman.d/mirrorlist"
+    test_image_pin=""
+    return 0
+  fi
   python3 "$ROOT/builder/test_image_pin.py" render "$repositories/pacman-$channel.conf" "$candidates/import.json" \
     >"$work/pacman.conf" || fail "could not write the test image's pacman configuration"
+  if [[ $profile == smartroom ]]; then
+    python3 "$ROOT/builder/release_repo.py" require-signatures "$work/pacman.conf" >"$work/pacman-signed.conf" ||
+      fail "the image's pacman configuration accepts unsigned packages"
+    mv "$work/pacman-signed.conf" "$work/pacman.conf"
+  fi
   install -m 0644 "$work/pacman.conf" "$target/etc/pacman.conf"
   mkdir -p "$target/etc/pacman.d"
   install -m 0644 "$mirrorlist" "$target/etc/pacman.d/mirrorlist"
@@ -1092,11 +1302,15 @@ run_system_setup() {
   rm -f "$target/etc/resolv.conf"
   cp /etc/resolv.conf "$target/etc/resolv.conf" || fail "could not lend the builder's resolver to the image"
   chmod 0644 "$target/etc/resolv.conf"
+  if [[ $profile == smartroom ]]; then
+    headless_system_setup
+  else
   isolated_chroot "$target" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root TERM=dumb \
     LANG=C.UTF-8 OMARCHY_MAC_IMAGE_BUILD=1 OMARCHY_PATH=/usr/share/omarchy \
     /usr/bin/omarchy-apply-system --defer-provisioning --first-install >>"$logs/system-setup.log" 2>&1 ||
     { cp "$target/var/log/omarchy-install.log" "$logs/" 2>/dev/null || true
       fail "the runtime's system setup stopped (logs/system-setup.log, logs/omarchy-install.log)"; }
+  fi
   cp "$target/var/log/omarchy-install.log" "$logs/" 2>/dev/null || true
   unmount_api
   rm -f "$target/etc/resolv.conf"
@@ -1109,6 +1323,27 @@ run_system_setup() {
   else
     hardware_setup=build
   fi
+}
+
+# The SmartRoom profile's system setup, in place of omarchy-apply-system: only
+# the steps of it that the boot chain needs, each the runtime's own code from
+# smartroom-omarchy-helpers: snapper's root configuration
+# (install/config/snapper.sh), then the deferral of the Mac's hardware setup to
+# its first boot (install/helpers/image-target.sh, as omarchy_image_defer_hardware
+# does it) with the one leaf a Mac needs there, platform-setup.sh, which runs
+# omarchy-mac-boot's setup-boot on the real hardware.
+headless_system_setup() {
+  isolated_chroot "$target" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root TERM=dumb \
+    LANG=C.UTF-8 OMARCHY_MAC_IMAGE_BUILD=1 OMARCHY_PATH=/usr/share/omarchy OMARCHY_INSTALL=/usr/share/omarchy/install \
+    /bin/bash -euo pipefail -c '
+      source "$OMARCHY_INSTALL/config/snapper.sh"
+      source "$OMARCHY_INSTALL/helpers/image-target.sh"
+      omarchy_image_init
+      omarchy_image_write_queue install/hardware/platform-setup.sh
+      install -d -m 0755 "$omarchy_image_systemd_dir/multi-user.target.wants"
+      install -m 0644 "$OMARCHY_INSTALL/provisioning/$omarchy_image_unit" "$omarchy_image_systemd_dir/$omarchy_image_unit"
+      ln -sfn "/etc/systemd/system/$omarchy_image_unit" "$omarchy_image_systemd_dir/multi-user.target.wants/$omarchy_image_unit"
+    ' >>"$logs/system-setup.log" 2>&1 || fail "the headless system setup stopped (logs/system-setup.log)"
 }
 
 apply_presets() {
@@ -1130,7 +1365,7 @@ apply_presets() {
 }
 
 finalize_root() {
-  bash "$ROOT/builder/finalize-root" --root "$target" >>"$logs/finalize.log" 2>&1 ||
+  bash "$ROOT/builder/finalize-root" --root "$target" $([[ $profile != smartroom ]] || echo --headless) >>"$logs/finalize.log" 2>&1 ||
     fail "could not finalize the image root (logs/finalize.log)"
 }
 
@@ -1188,6 +1423,8 @@ stage_node() {
 # runtime's user setup unpacks offline, and the unit, armed. Owner provisioning
 # exits 0 without creating anyone unless pending is armed.
 stage_owner_provisioning() {
+  # A headless image has no owner at a display (omarchy-mac-boot's headless flag).
+  [[ $profile != smartroom ]] || return 0
   local unit=$target/usr/share/omarchy/install/provisioning/omarchy-provision-owner.service
   node_pin_file="$ROOT/builder/node.pin"
   [[ -f $unit && -x $target/usr/bin/omarchy-provision-owner ]] ||
@@ -1227,6 +1464,189 @@ apply_lab_access() {
     fail "could not write the lab access overlay"
   isolated_chroot "$target" visudo -cf /etc/sudoers.d/omarchy-lab >>"$logs/lab-access.log" 2>&1 ||
     fail "the lab sudoers rule does not validate (logs/lab-access.log)"
+}
+
+# The SmartRoom profile's own layer (setup/run from --smartroom), in the image
+# root after the finalizer and before the initramfs, the Limine activation and
+# @factory: it marks the image headless for omarchy-mac-boot's first boot and
+# names its Limine entry, then installs the room's own files.
+apply_smartroom() {
+  [[ $profile == smartroom ]] || return 0
+  install -d -m 0755 "$target/etc/omarchy-mac-boot"
+  : >"$target/etc/omarchy-mac-boot/headless"
+  # limine-boot.sh reads TARGET_OS_NAME here, then rewrites this file and keeps
+  # only that name. Anything else written here is gone after first boot.
+  printf 'TARGET_OS_NAME="%s"\n' "$OS_NAME" >"$target/etc/default/limine"
+  rm -rf "$target/var/tmp/smartroom-setup"
+  # The setup tree belongs to the host's build user (uid 1000, which is the
+  # room's own user in the image): what it installs must be root's.
+  cp -a --no-preserve=ownership "$smartroom_dir/setup" "$target/var/tmp/smartroom-setup"
+  chown -R 0:0 "$target/var/tmp/smartroom-setup"
+  isolated_chroot "$target" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root TERM=dumb LANG=C.UTF-8 \
+    /var/tmp/smartroom-setup/run >>"$logs/smartroom-setup.log" 2>&1 || fail "the SmartRoom setup stopped (logs/smartroom-setup.log)"
+  rm -rf "$target/var/tmp/smartroom-setup"
+  # After the room layer: it does not install this directory (overlay-exclude).
+  # Checksums off, where first boot cannot wipe them. limine-entry-tool loads
+  # /etc/limine-entry-tool.conf (ENABLE_VERIFICATION=yes) and then this
+  # directory, and only then /etc/default/limine. A mismatch with checksums on
+  # waits at "Press Y to continue" or a panic prompt. A room has neither.
+  install -d -m 0755 "$target/etc/limine-entry-tool.d"
+  cat >"$target/etc/limine-entry-tool.d/zz-smartroomcontroller-firmware.conf" <<'EOF'
+# Loads after /etc/limine-entry-tool.conf and before /etc/default/limine.
+# First boot rewrites /etc/default/limine and keeps only TARGET_OS_NAME.
+ENABLE_VERIFICATION=no
+EOF
+  chmod 0644 "$target/etc/limine-entry-tool.d/zz-smartroomcontroller-firmware.conf"
+  # The words that turn a kernel failure into a reboot, and make systemd arm
+  # the watchdog in the initramfs too (SmartRoom Firmware docs/boot-integrity-rollback.md,
+  # smartroom_boot_safety_cmdline). The UKI line is derived from this file;
+  # grub-console.sh rewrites GRUB_CMDLINE_LINUX and leaves this line alone.
+  local grub=$target/etc/default/grub
+  [[ -f $grub ]] || fail "the image has no /etc/default/grub to carry the boot safety words"
+  grep -q '^GRUB_CMDLINE_LINUX_DEFAULT="' "$grub" ||
+    fail "GRUB_CMDLINE_LINUX_DEFAULT is missing; the boot safety words have nowhere to go"
+  add_safety_words "$grub"
+}
+
+# $1 /etc/default/grub: every safety word in GRUB_CMDLINE_LINUX_DEFAULT, once.
+add_safety_words() {
+  local word
+  for word in $SMARTROOM_SAFETY_CMDLINE; do
+    grub_default_has_word "$1" "$word" ||
+      sed -i "s/^GRUB_CMDLINE_LINUX_DEFAULT=\"\(.*\)\"/GRUB_CMDLINE_LINUX_DEFAULT=\"\1 $word\"/" "$1"
+    grub_default_has_word "$1" "$word" || fail "$word did not reach the kernel command line"
+  done
+}
+
+# Same list as smartroom_boot_safety_cmdline in the firmware's install-lib.sh
+# (smartroom/test/zero-touch-boot-test.sh compares the two when a firmware
+# checkout is at hand). usbcore.autosuspend=-1 keeps the room's USB kit awake:
+# usbcore is built into linux-aurora (CONFIG_USB=y), so the modprobe.d options
+# line is never read and only the command line sets the parameter.
+SMARTROOM_SAFETY_CMDLINE='panic=10 oops=panic softlockup_panic=1 systemd.watchdog_sec=30 fsck.repair=preen usbcore.autosuspend=-1'
+
+# $1 /etc/default/grub  $2 one word. True when GRUB_CMDLINE_LINUX_DEFAULT has it.
+grub_default_has_word() {
+  awk -v w="$2" -F'"' '/^GRUB_CMDLINE_LINUX_DEFAULT="/ { n = split($2, a, " "); for (i = 1; i <= n; i++) if (a[i] == w) found = 1 } END { exit !found }' "$1"
+}
+
+# A room never waits at boot: no Limine menu timeout, so a key held at power-on
+# cannot hold a menu. Omarchy's template says timeout: 1 (and limine-menu-defaults
+# gives a menu with 3 that value). The SmartRoom Firmware integrity check puts
+# timeout: 0 back on the ESP if anything changes it.
+force_zero_wait() {
+  [[ $profile == smartroom ]] || return 0
+  local conf=$target/boot/efi/limine.conf
+  [[ -s $conf ]] || fail "the image has no Limine menu to set timeout: 0 in"
+  if grep -Eq '^timeout:' "$conf"; then
+    sed -i 's/^timeout:.*/timeout: 0/' "$conf"
+  else
+    sed -i '1i timeout: 0' "$conf"
+  fi
+  [[ $(grep -c '^timeout:' "$conf") == 1 ]] && grep -qx 'timeout: 0' "$conf" ||
+    fail "limine.conf does not say timeout: 0"
+  ! grep -Eq '^[[:space:]]*[a-z_]*path:.*#[0-9a-fA-F]{32,}' "$conf" ||
+    fail "limine.conf carries a file checksum (Limine would wait for a key)"
+}
+
+# SmartRoom release (fork only): $smartroom_dir/release names the release
+# (version=, url=) this image is; without it the image follows the channel.
+smartroom_release() {
+  [[ $profile == smartroom && -f $smartroom_dir/release ]]
+}
+
+release_field() {
+  sed -n "s/^$1=//p" "$smartroom_dir/release"
+}
+
+release_dir() {
+  printf '%s/%s\n' "$release_root" "$(release_field version)"
+}
+
+# The release repository, from the package record: every installed archive
+# with its publisher's signature, a repo-add database that lists exactly the
+# record, and RELEASE. The build host signs the database, PACKAGES and RELEASE
+# (release_signer), and the signed database is the image's sync database for
+# [smartroom-release], so the room resolves its release without a network sync.
+build_release_repository() {
+  smartroom_release || return 0
+  local dir
+  dir=$(release_dir)
+  [[ ! -e $dir ]] || fail "$dir already exists"
+  python3 "$ROOT/builder/release_repo.py" stage --records "$work/packages" --repositories "$repos" --cache "$package_cache" \
+    --local omarchy-candidates,smartroom --output "$dir" 2>>"$logs/release.log" ||
+    fail "could not stage the release's packages (logs/release.log)"
+  (cd "$dir" && repo-add -q smartroom-release.db.tar.gz $(cut -d'|' -f4 PACKAGES)) >>"$logs/release.log" 2>&1 ||
+    fail "could not write the release database (logs/release.log)"
+  rm -f "$dir/smartroom-release.db" "$dir"/smartroom-release.files*
+  mv "$dir/smartroom-release.db.tar.gz" "$dir/smartroom-release.db"
+  python3 "$ROOT/builder/release_repo.py" check-db --records "$dir/PACKAGES" "$dir/smartroom-release.db" 2>>"$logs/release.log" ||
+    fail "the release database is not the package record (logs/release.log)"
+  local rel_channel
+  rel_channel=$(release_field channel)
+  [[ $rel_channel == dev || $rel_channel == production ]] ||
+    fail "the release file must name channel=dev or channel=production"
+  {
+    printf 'release=%s\nline=studio\nchannel=%s\nlane=%s\narch=aarch64\nurl=%s\nbuilt=%s\n' \
+      "$(release_field version)" "$rel_channel" "$lane" "$(release_field url)" "$(date -u +%FT%TZ)"
+    printf 'builder_commit=%s\nbuilder_image=%s\n' "$MAC_IMAGE_BUILDER_COMMIT" "$MAC_IMAGE_BUILDER_IMAGE"
+    printf 'packages=%s\npackage_set_sha256=%s\n' "$(wc -l <"$dir/PACKAGES")" "$(package_set_sha256)"
+    printf 'repository_sha256=%s\n' "$(sha256_of "$dir/smartroom-release.db")"
+  } >"$dir/RELEASE"
+  sign_release "$dir" smartroom-release.db PACKAGES RELEASE
+  install -m 0644 "$dir/smartroom-release.db" "$target/var/lib/pacman/sync/smartroom-release.db"
+  install -m 0644 "$dir/smartroom-release.db.sig" "$target/var/lib/pacman/sync/smartroom-release.db.sig"
+  install -d -m 0755 "$target/usr/share/smartroom/release"
+  install -m 0644 "$dir"/{PACKAGES,PACKAGES.sig,RELEASE,RELEASE.sig} "$target/usr/share/smartroom/release/"
+}
+
+# The image ships no pacman keyring; each Mac's first boot populates it from
+# /usr/share/pacman/keyrings (omarchy-mac-first-boot), the SmartRoom keyring
+# included when smartroom.gpg is there: a release room's repository and the
+# SmartRoom packages are signed with it. Public key only.
+install_smartroom_keyring() {
+  local keyrings=$target/usr/share/pacman/keyrings key home
+  key=$(<"$smartroom_dir/key.fpr")
+  home=$(mktemp -d)
+  install -d -m 0755 "$keyrings"
+  gpg --homedir "$home" --batch --dearmor <"$smartroom_dir/key.asc" >"$keyrings/smartroom.gpg" ||
+    fail "could not write the SmartRoom keyring"
+  [[ $(gpg --homedir "$home" --batch --show-keys --with-colons "$keyrings/smartroom.gpg" 2>/dev/null |
+    awk -F: '$1 == "fpr" { print $10; exit }') == "$key" ]] || fail "key.asc is not the key.fpr key"
+  ! gpg --homedir "$home" --batch --show-keys --with-colons "$keyrings/smartroom.gpg" 2>/dev/null | grep -q '^sec' ||
+    fail "key.asc holds a secret key"
+  rm -rf "$home"
+  printf '%s:4:\n' "$key" >"$keyrings/smartroom-trusted"
+  : >"$keyrings/smartroom-revoked"
+  chmod 0644 "$keyrings"/smartroom{.gpg,-trusted,-revoked}
+}
+
+# Asks the build host to sign NAMES in DIR and checks each signature against
+# the SmartRoom package key.
+sign_release() {
+  local dir=$1 name key check waited=0
+  shift
+  key=$(<"$smartroom_dir/key.fpr")
+  chown "${MAC_IMAGE_HOST_UID:-0}:${MAC_IMAGE_HOST_GID:-0}" "$dir"
+  rm -f "$dir/.signed" "$dir/.sign-failed"
+  printf '%s\n' "$@" >"$dir/.sign-request.new"
+  mv "$dir/.sign-request.new" "$dir/.sign-request"
+  until [[ -e $dir/.signed || -e $dir/.sign-failed ]]; do
+    ((waited++ < ${RELEASE_SIGN_TIMEOUT:-600})) || fail "the build host did not sign the release in time"
+    sleep 1
+  done
+  [[ -e $dir/.signed ]] || fail "the build host could not sign the release (release-signing.log)"
+  rm -f "$dir/.signed"
+  check=$(mktemp -d)
+  gpg --homedir "$check" --batch --quiet --import "$smartroom_dir/key.asc" 2>/dev/null
+  for name; do
+    if ! gpg --homedir "$check" --batch --status-fd 1 --verify "$dir/$name.sig" "$dir/$name" 2>/dev/null |
+      awk -v key="$key" '$2 == "VALIDSIG" && ($3 == key || $NF == key) { ok = 1 } END { exit !ok }'; then
+      rm -rf "$check"
+      fail "the release's $name is not signed by the SmartRoom package key"
+    fi
+  done
+  rm -rf "$check"
 }
 
 sealed_body() {
@@ -1292,6 +1712,7 @@ configure_image() {
   stage_owner_provisioning
   forget_private_pacman
   apply_lab_access
+  apply_smartroom
 
   isolated_chroot "$target" mkinitcpio -P >"$logs/mkinitcpio.log" 2>&1 || fail "mkinitcpio failed (logs/mkinitcpio.log)"
   [[ -s $target/boot/vmlinuz-$KERNEL && -s $target/boot/initramfs-$KERNEL.img ]] ||
@@ -1306,6 +1727,8 @@ configure_image() {
   arm_first_boot
   # Recorded once the boot setup, which could change packages, is done.
   record_packages
+  [[ $profile != smartroom ]] || install_smartroom_keyring
+  build_release_repository
   write_build_identity
   write_install_receipt
   [[ -s $target/boot/efi/m1n1/boot.bin && -s $target/boot/efi/EFI/BOOT/BOOTAA64.EFI ]] ||
@@ -1332,14 +1755,33 @@ stage_recovery_app() {
     fail "could not stage the pinned Recovery app"
 }
 
-# Board payloads come from the same authenticated m1n1-aurora package as Stage 2.
-# The engine's per-board contract (BOARD_STAGE1, BOARD_STAGE2): the MacBook
-# Neo boots its raw Stage 1 as esp/aurora/stage1-j700.bin and takes
-# esp/m1n1/boot-j700.bin, the same bundle as m1n1/boot.bin, in its place.
-# Every other Mac drops boot-j700.bin.
+# Board payloads. The MacBook Neo still gets esp/aurora/stage1-j700.bin and
+# esp/m1n1/boot-j700.bin (the same bundle as m1n1/boot.bin). Every other Mac
+# drops boot-j700.bin.
+# When the SmartRoom repo ships aura, the raw first stage is aura's, copied
+# to esp/aurora/stage1.bin as well. The pinned Engine enrolls that file only
+# for a board the installer_data contract names (write_installer_data). The
+# published m1n1-aurora package also fills usr/share/aura/stage1/aura-raw.bin
+# with a copy of m1n1, so the bytes have to contain aura-try or this stops.
 stage_board_boot_payloads() {
-  local stage1="$target/usr/share/m1n1-aurora/stage1/m1n1-raw.bin"
-  local stage2="$target/boot/efi/m1n1/boot.bin"
+  local stage1 stage2="$target/boot/efi/m1n1/boot.bin"
+  AURA_FIRST_STAGE=0
+  if [[ $profile == smartroom && -f $work/smartroom-names ]] && grep -Fxq aura "$work/smartroom-names"; then
+    stage1=$target/usr/share/aura/stage1/aura-raw.bin
+    [[ -s $stage1 && ! -L $stage1 && -s $stage2 && ! -L $stage2 ]] ||
+      fail "the edge image lacks aura Stage 1 (usr/share/aura/stage1/aura-raw.bin) or Stage 2"
+    python3 "$ROOT/builder/aura_stage1.py" stage1 "$stage1" ||
+      fail "usr/share/aura/stage1/aura-raw.bin is not an aura first stage (it needs aura-try, one config block and STACKBOT). m1n1-aurora's copy of this path is m1n1 and must not be enrolled"
+    python3 "$ROOT/builder/aura_stage1.py" stage2 "$stage2" ||
+      fail "the ESP Stage 2 is not aura (no aura-try string in m1n1/boot.bin)"
+    mkdir -p "$target/boot/efi/aurora" "$target/boot/efi/m1n1"
+    install -m 0644 "$stage1" "$target/boot/efi/aurora/stage1.bin"
+    install -m 0644 "$stage1" "$target/boot/efi/aurora/stage1-j700.bin"
+    install -m 0644 "$stage2" "$target/boot/efi/m1n1/boot-j700.bin"
+    AURA_FIRST_STAGE=1
+    return 0
+  fi
+  stage1="$target/usr/share/m1n1-aurora/stage1/m1n1-raw.bin"
   [[ -s $stage1 && ! -L $stage1 && -s $stage2 && ! -L $stage2 ]] ||
     fail "the image lacks matched m1n1-aurora Stage 1 and Stage 2 payloads for the MacBook Neo"
   mkdir -p "$target/boot/efi/aurora" "$target/boot/efi/m1n1"
@@ -1356,19 +1798,28 @@ pacman_repositories() {
 # /etc/pacman.conf names, so its first boot resolves packages without a network
 # sync. The build's own [omarchy-candidates] and [omarchy-aarch64] go.
 keep_installed_databases() {
-  local sync=$target/var/lib/pacman/sync repository sha entry keep=() pinned
+  local sync=$target/var/lib/pacman/sync repository sha entry keep=() pinned files
   pinned=$(repositories)
   mapfile -t keep < <(pacman_repositories "$target/etc/pacman.conf")
   ((${#keep[@]})) || fail "the image's pacman.conf names no repository"
+  files=" ${keep[*]/%/.db} "
   for repository in "${keep[@]}"; do
-    sha=$(awk -v name="$repository" '$1 == name { print $2 }' <<<"$pinned")
+    # A SmartRoom release's database is the signed one the release publishes.
+    if smartroom_release && [[ $repository == smartroom-release ]]; then
+      sha=$(sha256_of "$(release_dir)/smartroom-release.db")
+      [[ -f $sync/smartroom-release.db.sig && ! -L $sync/smartroom-release.db.sig ]] ||
+        fail "the image has no signature on its release database"
+      files+="smartroom-release.db.sig "
+    else
+      sha=$(awk -v name="$repository" '$1 == name { print $2 }' <<<"$pinned")
+    fi
     [[ $sha =~ ^[0-9a-f]{64}$ ]] || fail "the image's pacman.conf names [$repository], which the inputs pin no database for"
     [[ -f $sync/$repository.db && ! -L $sync/$repository.db ]] || fail "the image has no $repository sync database"
     verify_database "$sync/$repository.db" "$sha"
   done
   for entry in "$sync"/* "$sync"/.*; do
     [[ ${entry##*/} != . && ${entry##*/} != .. && (-e $entry || -L $entry) ]] || continue
-    [[ " ${keep[*]/%/.db} " == *" ${entry##*/} "* ]] || rm -rf -- "$entry"
+    [[ $files == *" ${entry##*/} "* ]] || rm -rf -- "$entry"
   done
 }
 
@@ -1498,6 +1949,7 @@ SCRIPT
     fail "the image has no $KERNEL UKI for Limine (logs/limine-boot.log)"
   cmp -s "$target/usr/share/limine/BOOTAA64.EFI" "$target/boot/efi/EFI/BOOT/BOOTAA64.EFI" ||
     fail "the U-Boot slot does not carry Limine (logs/limine-boot.log)"
+  force_zero_wait
   verify_uki_cmdline
   # limine-entry-tool gives an empty /etc/machine-id a value and keys its
   # history directory on the ESP by it. The image ships neither: the Mac
@@ -1529,10 +1981,21 @@ verify_uki_cmdline() {
 
 # Every installed package, traced to the pinned database that lists it and
 # the archive bytes that database names, from the build's package cache.
+# SmartRoom: its repository's archives sit beside their database, like the
+# set's, and the set's packages the image leaves out are not installed.
+smartroom_record_args() {
+  [[ $profile == smartroom ]] || return 0
+  local name left_out=()
+  while read -r name; do
+    candidate_installed "$name" || left_out+=("$name")
+  done < <(jq -r '.packages[].name' "$candidates/import.json")
+  printf -- '--local-repository smartroom --not-installed %s\n' "$(IFS=,; echo "${left_out[*]}")"
+}
+
 record_packages() {
   python3 "$ROOT/builder/package_record.py" --root "$target" --repositories "$repos" \
     --order "$(repositories | awk '{ print $1 }' | paste -sd, -)" --cache /cache \
-    --candidates "$candidates/import.json" >"$work/packages" 2>>"$logs/packages.log" ||
+    --candidates "$candidates/import.json" $(smartroom_record_args) >"$work/packages" 2>>"$logs/packages.log" ||
     fail "the installed packages do not trace to the pinned databases (logs/packages.log)"
   # A channel image also holds every package it took from the channel itself,
   # not only the set, to the pinned database and the Omarchy package key.
@@ -1615,15 +2078,25 @@ payload_name() {
   date=$(field resolved_at | cut -c1-10 | tr - .)
   # A lab image's payload says so in its name (mac-image-check PAYLOAD_NAME).
   [[ $profile == release ]] || lane_name=$lane-$profile
+  [[ $profile != smartroom ]] || { printf 'smartroomcontroller-firmware-%s-aarch64-apple-silicon-mac-%s-os-package.zip\n' "$date" "$lane"; return 0; }
   printf 'omarchy-%s-aarch64-apple-silicon-mac-%s-os-package.zip\n' "$date" "${lane_name:-$lane}"
 }
 
 write_installer_data() {
+  # j475cap on macOS 13.5 only: the room model and the home Studio. The raw
+  # binary would boot other M1-M3 machines too, but a bad first stage needs
+  # another 1TR visit, so this image does not qualify a board it has not
+  # decided to enroll. Other Macs in the same payload keep asahi's stage 1.
+  local aura_contract='{}'
+  if [[ ${AURA_FIRST_STAGE:-} == 1 ]]; then
+    aura_contract='{"aurora_stage1":{"kind":"common-raw-v1","qualified_machines":{"j475cap":["13.5"]}}}'
+  fi
   jq -S -n --arg package "$1" --argjson esp "$ESP_SIZE" --argjson boot "$BOOT_SIZE" --argjson root "$ROOT_SIZE" \
-    --arg volume_id "$ESP_VOLUME_ID" \
+    --arg volume_id "$ESP_VOLUME_ID" --arg os_name "$OS_NAME" \
     --arg recovery_app_manifest "$(field recovery_app_manifest_sha256)" \
+    --argjson aura "$aura_contract" \
     --args '{os_list: [{
-      name: "Omarchy", default_os_name: "Omarchy", omarchy_target: "apple-silicon-full-os",
+      name: $os_name, default_os_name: $os_name, omarchy_target: "apple-silicon-full-os",
       boot_object: "m1n1.bin", next_object: "m1n1/boot.bin", package: $package, icon: "omarchy-volume.icns",
       supported_fw: $ARGS.positional,
       partitions: [
@@ -1631,7 +2104,8 @@ write_installer_data() {
           copy_firmware: true, copy_installer_data: true, source: "esp"},
         {name: "Boot", type: "Linux", size: "\($boot)B", image: "boot.img"},
         {name: "Root", type: "Linux", size: "\($root)B", expand: true, image: "root.img"}]}
-      + (if $recovery_app_manifest != "" then {recovery_gui: "omarchy-native-v1"} else {} end)]}' \
+      + (if $recovery_app_manifest != "" then {recovery_gui: "omarchy-native-v1"} else {} end)
+      + $aura]}' \
     "${SUPPORTED_FW[@]}" >"$2"
 }
 
@@ -1755,11 +2229,17 @@ container_main() {
     [[ $lane == edge ]] || fail "a lab image is built for the edge lane only"
     profile=lab
   fi
+  if [[ -d $smartroom_dir ]]; then
+    profile=smartroom
+    OS_NAME="SmartRoom Firmware"
+  fi
   [[ -d /out && -z $(ls -A /out) ]] || fail "/out is not an empty directory"
   [[ $(sha256_of "$ROOT/builder/omarchy-volume.icns") == "$ICON_SHA256" ]] || fail "the volume icon changed"
   [[ -f "$candidates/import.json" ]] || fail "the candidate set was not imported"
   mkdir -p "$logs"
-  trap 'cleanup; cp -r "$logs" /out/' EXIT
+  # /out is the runner's workspace. Docker is root, and a root-owned file there
+  # makes the next checkout unable to clean the self-hosted workspace.
+  trap 'cleanup; cp -r "$logs" /out/; chown -R "${MAC_IMAGE_HOST_UID:-0}:${MAC_IMAGE_HOST_GID:-0}" /out' EXIT
   make_loop_nodes
   run_interruptible build_payload
 }
@@ -1794,24 +2274,33 @@ build_payload() {
   configure_image
   step "sealing root.img and boot.img"
   seal_images
+  if [[ $profile == smartroom ]]; then
+    step "skipping the Omarchy release inspection (it holds the desktop runtime; smartroom/desk-check checks the boot chain)"
+  else
   step "inspecting the images"
   python3 "$ROOT/bin/mac-image-check" image "$lane" "$work/final/root.img" "$work/final/boot.img" "$work/final/esp" \
     --candidates "$candidates" --report /out/INSPECTION --profile "$profile" ||
     fail "the images do not pass inspection (INSPECTION)"
+  fi
   step "packaging"
   zip=/out/$(payload_name)
   install -m 0444 "$ROOT/builder/omarchy-volume.icns" "$work/final/omarchy-volume.icns"
   mkdir -p "$work/final/esp/omarchy"
+  # SmartRoom: encryption off unless an installer writes encrypt=1 here
+  # (omarchy-mac-boot's own switch; first boot consumes the file).
+  [[ $profile != smartroom ]] || printf 'format=1\nencrypt=0\n' >"$work/final/esp/omarchy/install.conf"
   find "$work/final" -exec touch -h -d "$(field resolved_at)" {} +
   (cd "$work/final" && bsdtar --format zip -cf "$zip" esp boot.img root.img omarchy-volume.icns)
   write_installer_data "${zip##*/}" /out/installer_data.json
-  python3 "$ROOT/bin/mac-image-check" payload "$lane" "$zip" /out/installer_data.json --profile "$profile" ||
+  python3 "$ROOT/bin/mac-image-check" payload "$lane" "$zip" /out/installer_data.json --profile "$profile" --os-name "$OS_NAME" ||
     fail "the payload does not pass the layout check"
   write_provenance "$zip" >/out/PROVENANCE
   write_image >/out/IMAGE
   cp /inputs /out/inputs
+  if [[ $profile != smartroom ]]; then
   python3 "$ROOT/bin/mac-image-check" descriptor "$lane" /out || fail "IMAGE does not pass the descriptor check"
   python3 "$ROOT/bin/mac-image-check" provenance "$lane" /out || fail "PROVENANCE does not pass the provenance check"
+  fi
   step "done: ${zip##*/} is $(stat -c %s "$zip") bytes, root.img $(stat -c %s "$work/final/root.img") bytes"
 }
 
