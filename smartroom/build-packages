@@ -85,11 +85,34 @@ if [[ -d $src/pkgs/smartroom/pkgbuilds/aura ]]; then
     [[ ! -d $src/pkgs/smartroom/pkgbuilds/mesa-aurora ]] || packages+=(mesa-aurora)
   fi
 fi
+# git_diagnostics DIR: when makepkg fails, print what git sees in the package's
+# source clones (the bare clone makepkg fetches and its working copy under src/),
+# so a failure that only happens on a runner can be read from the job log.
+# Config is printed as names and origins only, so no credential values reach the log.
+git_diagnostics() {
+  local dir=$1 repo
+  echo "== git diagnostics for ${dir##*/} (pkgs commit $commit) ==" >&2
+  git --version >&2 || true
+  env | grep -o '^GIT_[A-Za-z_]*' >&2 || echo "no GIT_* variables" >&2
+  git config --show-origin --name-only --list >&2 || true
+  while IFS= read -r repo; do
+    echo "-- $repo" >&2
+    git -C "$repo" rev-parse --is-bare-repository --is-shallow-repository >&2 || true
+    if [[ -f $repo/objects/info/alternates ]]; then cat "$repo/objects/info/alternates" >&2; fi
+    if [[ -f $repo/.git/objects/info/alternates ]]; then cat "$repo/.git/objects/info/alternates" >&2; fi
+    git -C "$repo" count-objects -v >&2 || true
+    git -C "$repo" cat-file -t "$commit" >&2 || true
+    git -C "$repo" cat-file -t "$commit^{tree}" >&2 || true
+    git -C "$repo" fsck --connectivity-only --no-dangling "$commit" >&2 || true
+  done < <(find "$dir" -maxdepth 3 \( -name HEAD -path '*/omarchy-mac-pkgs/HEAD' -o -name .git -path '*/omarchy-mac-pkgs/.git' \) -printf '%h\n' | sort -u)
+  echo "== end git diagnostics ==" >&2
+}
 for pkg in "${packages[@]}"; do
   cp -a "$src/pkgs/smartroom/pkgbuilds/$pkg" "$src/$pkg"
   (cd "$src/$pkg" && SMARTROOM_MAC_PKGS_COMMIT=$commit SMARTROOM_MAC_PKGS_DATE=$date \
     SMARTROOM_FIRMWARE_REPO=$fw_repo_url SMARTROOM_FIRMWARE_COMMIT=$fw_commit SMARTROOM_FIRMWARE_DATE=$fw_date \
-    PKGDEST="$out/repo" makepkg --force --cleanbuild --syncdeps --noconfirm --sign --key "$key")
+    PKGDEST="$out/repo" makepkg --force --cleanbuild --syncdeps --noconfirm --sign --key "$key") ||
+    { git_diagnostics "$src/$pkg"; exit 1; }
 done
 # The network camera module (v4l2loopback-aurora) is built for exactly the kernel
 # in this repo: against that kernel's headers, unpacked here, never installed on
