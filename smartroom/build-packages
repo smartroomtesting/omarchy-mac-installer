@@ -1,0 +1,125 @@
+#!/bin/bash
+# Build the SmartRoom packages from ludagoo/omarchy-mac-pkgs into a signed
+# local pacman repository "smartroom" (on an Arch Linux ARM aarch64 host):
+#   smartroom/build-packages OUT [COMMIT]
+# COMMIT defaults to the tip of omarchy-mac-pkgs smartroom/edge. Packages are
+# signed with the local SmartRoom package key (SMARTROOM_PKG_KEY, a gpg
+# fingerprint in the builder's keyring; its secret never leaves the build host).
+# OUT gets repo/ (packages, signatures, smartroom.db), key.asc, key.fpr and
+# SOURCE (the pkgs and firmware commits it was built from).
+#
+# smartroom-release is built from the firmware repository, pinned like the pkgs
+# commit: SMARTROOM_FIRMWARE_REPO is its git URL (default the GitHub repository)
+# or a local checkout directory (a release workflow's own checkout), and
+# SMARTROOM_FIRMWARE_COMMIT the commit or ref to build (default origin/omarchy-base
+# for a URL, HEAD for a directory). The package is built from that commit, never
+# from a directory's working tree.
+#
+# The files smartroom/room/prebuilt.sha256 pins (the room browser) are not
+# built here: SMARTROOM_ROOM_PACKAGES is a directory that holds them, and each
+# must match its pin. They are signed with the same key.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+out=${1:?Usage: smartroom/build-packages OUT [COMMIT]}
+commit=${2:-}
+key=${SMARTROOM_PKG_KEY:?set SMARTROOM_PKG_KEY to the package signing key fingerprint}
+[[ $(uname -m) == aarch64 ]] || { echo "build on aarch64" >&2; exit 1; }
+src=$(mktemp -d); trap 'rm -rf "$src"' EXIT
+pkgs_repo=${SMARTROOM_PKGS_REPO:-https://github.com/ludagoo/omarchy-mac-pkgs.git}
+git clone -q "$pkgs_repo" "$src/pkgs"
+git -C "$src/pkgs" checkout -q "${commit:-origin/smartroom/edge}"
+commit=$(git -C "$src/pkgs" rev-parse HEAD)
+date=$(TZ=UTC0 git -C "$src/pkgs" show -s --format=%cd --date=format-local:%Y%m%d HEAD)
+fw_repo=${SMARTROOM_FIRMWARE_REPO:-https://github.com/ludagoo/smartroomcontrollerfirmware.git}
+if [[ -d $fw_repo ]]; then
+  # makepkg clones git+file:// URLs; give it the repository's top, not a subdirectory.
+  if [[ $(git -C "$fw_repo" rev-parse --is-bare-repository) == true ]]; then
+    fw_git=$(git -C "$fw_repo" rev-parse --absolute-git-dir)
+  else
+    fw_git=$(git -C "$fw_repo" rev-parse --show-toplevel)
+  fi
+  fw_repo_url=file://$fw_git
+  fw_ref=${SMARTROOM_FIRMWARE_COMMIT:-HEAD}
+else
+  fw_repo_url=$fw_repo
+  git clone -q "$fw_repo" "$src/fw"
+  fw_git=$src/fw
+  git -C "$fw_git" checkout -q "${SMARTROOM_FIRMWARE_COMMIT:-origin/omarchy-base}"
+  fw_ref=HEAD
+fi
+fw_commit=$(git -C "$fw_git" rev-parse --verify "$fw_ref^{commit}")
+fw_date=$(TZ=UTC0 git -C "$fw_git" show -s --format=%cd --date=format-local:%Y%m%d "$fw_commit")
+[[ $fw_commit =~ ^[0-9a-f]{40}$ && $fw_date =~ ^[0-9]{8}$ ]] ||
+  { echo "cannot resolve the firmware commit ($fw_repo $fw_ref)" >&2; exit 1; }
+mkdir -p "$out/repo"
+packages=(smartroom-omarchy-helpers omarchy-mac-boot smartroom-boot-os smartroom-release)
+# The edge branch also builds aura, linux-aurora and (when the pkgs branch has
+# its recipe) mesa-aurora into this repo. They are long compiles.
+# SMARTROOM_EDGE_BOOT_PACKAGES, a directory of already-built .pkg.tar.zst
+# files, is copied in instead of compiling them again.
+if [[ -d $src/pkgs/smartroom/pkgbuilds/aura ]]; then
+  if [[ -n ${SMARTROOM_EDGE_BOOT_PACKAGES:-} ]]; then
+    # A host's makepkg.conf may compress with xz unless the build overrides it.
+    # Accept either archive. Signatures use the same suffix plus .sig.
+    shopt -s nullglob
+    boot_archives=("$SMARTROOM_EDGE_BOOT_PACKAGES"/*.pkg.tar.zst "$SMARTROOM_EDGE_BOOT_PACKAGES"/*.pkg.tar.xz)
+    boot_sigs=("$SMARTROOM_EDGE_BOOT_PACKAGES"/*.pkg.tar.zst.sig "$SMARTROOM_EDGE_BOOT_PACKAGES"/*.pkg.tar.xz.sig)
+    (( ${#boot_archives[@]} && ${#boot_sigs[@]} )) || { echo "SMARTROOM_EDGE_BOOT_PACKAGES has no packages" >&2; exit 1; }
+    cp -a "${boot_archives[@]}" "${boot_sigs[@]}" "$out/repo/"
+    found_aura=("${out}/repo"/aura-*.pkg.tar.zst "${out}/repo"/aura-*.pkg.tar.xz)
+    found_kernel=("${out}/repo"/linux-aurora-*.pkg.tar.zst "${out}/repo"/linux-aurora-*.pkg.tar.xz)
+    shopt -u nullglob
+    (( ${#found_aura[@]} && ${#found_kernel[@]} )) ||
+      { echo "SMARTROOM_EDGE_BOOT_PACKAGES has no aura and linux-aurora packages" >&2; exit 1; }
+    # The edge Mesa that opens the 7.3 kernel's "aurora" GPU driver.
+    if [[ -d $src/pkgs/smartroom/pkgbuilds/mesa-aurora ]]; then
+      shopt -s nullglob
+      found_mesa=("${out}/repo"/mesa-aurora-[0-9]*.pkg.tar.zst "${out}/repo"/mesa-aurora-[0-9]*.pkg.tar.xz)
+      found_vulkan=("${out}/repo"/vulkan-aurora-[0-9]*.pkg.tar.zst "${out}/repo"/vulkan-aurora-[0-9]*.pkg.tar.xz)
+      shopt -u nullglob
+      (( ${#found_mesa[@]} && ${#found_vulkan[@]} )) ||
+        { echo "SMARTROOM_EDGE_BOOT_PACKAGES has no mesa-aurora and vulkan-aurora packages" >&2; exit 1; }
+    fi
+  else
+    packages+=(aura linux-aurora)
+    [[ ! -d $src/pkgs/smartroom/pkgbuilds/mesa-aurora ]] || packages+=(mesa-aurora)
+  fi
+fi
+for pkg in "${packages[@]}"; do
+  cp -a "$src/pkgs/smartroom/pkgbuilds/$pkg" "$src/$pkg"
+  (cd "$src/$pkg" && SMARTROOM_MAC_PKGS_COMMIT=$commit SMARTROOM_MAC_PKGS_DATE=$date \
+    SMARTROOM_FIRMWARE_REPO=$fw_repo_url SMARTROOM_FIRMWARE_COMMIT=$fw_commit SMARTROOM_FIRMWARE_DATE=$fw_date \
+    PKGDEST="$out/repo" makepkg --force --cleanbuild --syncdeps --noconfirm --sign --key "$key")
+done
+# The network camera module (v4l2loopback-aurora) is built for exactly the kernel
+# in this repo: against that kernel's headers, unpacked here, never installed on
+# this host. --nodeps: its depends is that same kernel, which this host does not run.
+if [[ -d $src/pkgs/smartroom/pkgbuilds/v4l2loopback-aurora ]]; then
+  if [[ -z ${SMARTROOM_EDGE_BOOT_PACKAGES:-} ]]; then
+    shopt -s nullglob
+    headers=("$out"/repo/linux-aurora-headers-[0-9]*.pkg.tar.zst "$out"/repo/linux-aurora-headers-[0-9]*.pkg.tar.xz)
+    shopt -u nullglob
+    (( ${#headers[@]} == 1 )) || { echo "expected one linux-aurora-headers package in $out/repo" >&2; exit 1; }
+    mkdir -p "$src/headers"
+    bsdtar -C "$src/headers" -xf "${headers[0]}" usr/lib/modules
+    kdir=$(echo "$src"/headers/usr/lib/modules/*/build)
+    [[ -f $kdir/version ]] || { echo "${headers[0]##*/} has no build tree" >&2; exit 1; }
+    cp -a "$src/pkgs/smartroom/pkgbuilds/v4l2loopback-aurora" "$src/v4l2loopback-aurora"
+    (cd "$src/v4l2loopback-aurora" && AURORA_KERNEL_BUILD_DIR=$kdir \
+      PKGDEST="$out/repo" makepkg --nodeps --force --cleanbuild --noconfirm --sign --key "$key")
+  fi
+  "$here/network-camera-check" repo "$out/repo" ||
+    { echo "the repository has no v4l2loopback-aurora for its linux-aurora (SMARTROOM_EDGE_BOOT_PACKAGES must carry one built for it)" >&2; exit 1; }
+fi
+if grep -Eq '^[0-9a-f]{64} ' "$here/room/prebuilt.sha256"; then
+  [[ -d ${SMARTROOM_ROOM_PACKAGES:-} ]] ||
+    { echo "set SMARTROOM_ROOM_PACKAGES to the directory with the files room/prebuilt.sha256 pins" >&2; exit 1; }
+  "$here/copy-prebuilt" "$here/room/prebuilt.sha256" "$SMARTROOM_ROOM_PACKAGES" "$out/repo" "$key"
+fi
+rm -f "$out/repo"/smartroom.db* "$out/repo"/smartroom.files*
+repo-add -q "$out/repo/smartroom.db.tar.gz" "$out"/repo/*.pkg.tar.*[!g]
+cp --remove-destination "$out/repo/smartroom.db.tar.gz" "$out/repo/smartroom.db"
+gpg --armor --export "$key" >"$out/key.asc"
+printf '%s\n' "$key" >"$out/key.fpr"
+printf 'omarchy_mac_pkgs_commit=%s\nsmartroom_firmware_commit=%s\n' "$commit" "$fw_commit" >"$out/SOURCE"
+ls -l "$out/repo"
