@@ -1,4 +1,4 @@
-# Files of ludagoo/smartroomcontrollerfirmware overlay/ that the Omarchy base
+# Files of smartroomtesting/smartroomcontrollerfirmware overlay/ that the Omarchy base
 # owns, so the room layer never installs them (none of our old boot changes:
 # Omarchy's boot chain is used as it ships). One shell glob per line, relative to overlay/.
 # Boot chain: Limine menu and defaults, m1n1 stage 2 config, initramfs hooks,

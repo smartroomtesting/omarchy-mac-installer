@@ -92,7 +92,7 @@ mirror file the firmware's `smartroom-release-repo switch` rewrites, so a room
 changes packages only by switching to the next release. The image keeps the
 signed release database, `/usr/share/smartroom/release/{PACKAGES,RELEASE}`
 (+ `.sig`) and the SmartRoom public keyring in `/usr/share/pacman/keyrings`.
-First boot populates it (ludagoo/omarchy-mac-pkgs `omarchy-mac-first-boot`
+First boot populates it (smartroomtesting/omarchy-mac-pkgs `omarchy-mac-first-boot`
 adds `smartroom` when `smartroom.gpg` ships). `smartroom/release-check`
 checks `OUT/release/V` before it is published. `desk-check` runs
 `smartroom/release-image-check`, which also checks that the installed
@@ -110,7 +110,7 @@ archive by fingerprint and pacman checks the archive's own signature.
 CI: all workflows on this fork are manual (`workflow_dispatch`-only), read-only
 and without secrets. `.github/workflows/check.yml` runs `bash bin/test-ci.sh`,
 which executes `test/workflows.sh`, `test/all`, `image-builder/test/all`, and
-`smartroom/test/all` (cloning `ludagoo/omarchy-mac-pkgs` at `PKGS_REF` into a
+`smartroom/test/all` (cloning `smartroomtesting/omarchy-mac-pkgs` at `PKGS_REF` into a
 temporary directory unless `SMARTROOM_PKGS_REPO` is set). Inherited upstream
 workflows stay `workflow_dispatch`-only so none of them (`mac-image`,
 `mac-upload`, `mac-catalog-sign`, `mac-promote`, `mac-app-release`, etc.) run
@@ -123,7 +123,7 @@ installer's own reserve); the extra 20 GiB is gone.
 
 The bottom layers are Omarchy's, copied and changed only where a headless room
 needs it: the image builder, the Engine, `omarchy-mac-boot` (from
-`ludagoo/omarchy-mac-pkgs` `smartroom/edge`) and the boot chain (aura,
+`smartroomtesting/omarchy-mac-pkgs` `smartroom/edge`) and the boot chain (aura,
 uboot-aurora, Limine, linux-aurora, the initramfs, vendor firmware, snapshots).
 The top layer is only ours: Hyprland, `chromium-smartroom`, the room package
 list and the room's own files.
@@ -147,8 +147,8 @@ list and the room's own files.
 
 ### Studio updates (smartroom-release)
 
-The image ships `smartroom-release`, whose code lives in ludagoo/smartroomcontrollerfirmware
-and whose recipe is ludagoo/omarchy-mac-pkgs `smartroom/pkgbuilds/smartroom-release`.
+The image ships `smartroom-release`, whose code lives in smartroomtesting/smartroomcontrollerfirmware
+and whose recipe is smartroomtesting/omarchy-mac-pkgs `smartroom/pkgbuilds/smartroom-release`.
 `build-packages` pins the firmware commit it is built from like the pkgs commit:
 `SMARTROOM_FIRMWARE_REPO` (a git URL, default the GitHub repository, or a local checkout
 directory, handed to makepkg as a `file://` URL) and `SMARTROOM_FIRMWARE_COMMIT` (default
@@ -263,7 +263,7 @@ sudo smartroom/release-pack OUT/*.zip REL/ID --id ID --work WORKDIR \
 bash bin/test-ci.sh                                                                        # full Linux test suite
 ```
 
-`desk-check` runs the image's own `smartroom-release check-root` on the image root (the root invariant, ludagoo/smartroomcontrollerfirmware `smartroom-release`): no path a login id or the Room Controller user owns, nothing under `/etc`, `/usr` or `/opt` a system user owns, `/`, `/etc`, `/usr`, `/usr/*` and the sudoers root's and not group/other-writable, and `visudo -c` passes. The same command gates `build-release`, the room's trial and its integrity report; its exceptions are in that code with their reasons (the old `smartroom/room/owner-allow` is gone). It also fails if the image's Recovery app
+`desk-check` runs the image's own `smartroom-release check-root` on the image root (the root invariant, smartroomtesting/smartroomcontrollerfirmware `smartroom-release`): no path a login id or the Room Controller user owns, nothing under `/etc`, `/usr` or `/opt` a system user owns, `/`, `/etc`, `/usr`, `/usr/*` and the sudoers root's and not group/other-writable, and `visudo -c` passes. The same command gates `build-release`, the room's trial and its integrity report; its exceptions are in that code with their reasons (the old `smartroom/room/owner-allow` is gone). It also fails if the image's Recovery app
 (`esp/aurora/recovery`) is not the SmartRoom build or still shows Omarchy
 (`smartroom/recovery-branding app`).
 

@@ -4,7 +4,7 @@
 #     --packages PKGDIR --firmware COMMIT --keys AUTHORIZED_KEYS OUT
 # INPUTS is a stable channel record (image-builder/bin/mac-image-inputs resolve
 # --channel-set --channel stable ...), PKGDIR what smartroom/build-packages
-# wrote, COMMIT a ludagoo/smartroomcontrollerfirmware commit (omarchy-base),
+# wrote, COMMIT a smartroomtesting/smartroomcontrollerfirmware commit (omarchy-base),
 # AUTHORIZED_KEYS the admin public keys. OUT must not exist yet.
 # --firmware-repo URL|PATH clones the firmware from elsewhere (the GitHub repo
 # is private: a git bundle made on a machine that can read it works).
@@ -34,7 +34,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 inputs="" recovery="" cache="" packages="" firmware="" keys="" dev=false
 release_version="" release_base="" release_channel=dev legacy_id="" channel_set=0
 defer_sign=0
-firmware_repo=https://github.com/ludagoo/smartroomcontrollerfirmware.git
+firmware_repo=https://github.com/smartroomtesting/smartroomcontrollerfirmware.git
 
 # Release ids are YYYY.MM.DD.HHMM-<line>-<channel> (UTC day and minute), or
 # the older YYYY.MM.DD-<line>-<channel>[-x], which stays valid. Same rule as

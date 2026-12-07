@@ -102,7 +102,7 @@ class ReleaseRepo(unittest.TestCase):
             self.assertIn('without a trusted signature', result.stderr)
 
     def test_mirror_is_the_firmware_format(self):
-        # ludagoo/smartroomcontrollerfirmware release-lib.sh smartroom_release_mirror
+        # smartroomtesting/smartroomcontrollerfirmware release-lib.sh smartroom_release_mirror
         # writes, and smartroom-release-repo reads, exactly these lines.
         self.assertEqual(run('mirror', '2026.11.20-studio-edge',
                              'https://rooms.example/releases/2026.11.20-studio-edge').stdout,

@@ -1,5 +1,5 @@
 # What the SmartRoom image installs in place of the runtime's package lists:
-# ludagoo/smartroomcontrollerfirmware builder/packages-target.aarch64 minus
+# smartroomtesting/smartroomcontrollerfirmware builder/packages-target.aarch64 minus
 # everything the Omarchy bottom layer already installs (kernel, m1n1, U-Boot,
 # Limine and its hooks, asahi-scripts, asahi-fwextract, cpio, aurora-bless,
 # Mesa/Vulkan, the audio stack, speakerguardd, avd-fw, libva-v4l2_request-avd,

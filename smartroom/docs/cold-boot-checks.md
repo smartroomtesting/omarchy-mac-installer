@@ -1,6 +1,6 @@
 # Cold-boot checks on a Studio
 
-The image to install is a published release whose `desk-check` passed: the firmware repository's `release-dev` workflow builds it with `smartroom/build-packages`, `smartroom/build-image` and `smartroom/desk-check` (ludagoo/smartroomcontrollerfirmware, `.github/workflows/release-dev.yml`). Never install an image from before the zero-touch fixes (Limine checksums on, or `panic=10` missing); `desk-check` fails such an image. The install note is [install-zoom-room.md](install-zoom-room.md).
+The image to install is a published release whose `desk-check` passed: the firmware repository's `release-dev` workflow builds it with `smartroom/build-packages`, `smartroom/build-image` and `smartroom/desk-check` (smartroomtesting/smartroomcontrollerfirmware, `.github/workflows/release-dev.yml`). Never install an image from before the zero-touch fixes (Limine checksums on, or `panic=10` missing); `desk-check` fails such an image. The install note is [install-zoom-room.md](install-zoom-room.md).
 
 ## Cold-boot checks
 
