@@ -4,7 +4,7 @@
 A release is one exact package set served as one signed pacman repository,
 [smartroom-release], at <base>/<version>. The installed /etc/pacman.conf names
 only that repository through /etc/pacman.d/smartroom-release, the mirror file
-ludagoo/smartroomcontrollerfirmware's release-lib.sh and smartroom-release-repo
+smartroomtesting/smartroomcontrollerfirmware's release-lib.sh and smartroom-release-repo
 read and switch.
 
   check-release FILE     FILE (version=, url=) names a release
