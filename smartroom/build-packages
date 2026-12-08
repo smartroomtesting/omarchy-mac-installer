@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the SmartRoom packages from ludagoo/omarchy-mac-pkgs into a signed
+# Build the SmartRoom packages from smartroomtesting/omarchy-mac-pkgs into a signed
 # local pacman repository "smartroom" (on an Arch Linux ARM aarch64 host):
 #   smartroom/build-packages OUT [COMMIT]
 # COMMIT defaults to the tip of omarchy-mac-pkgs smartroom/edge. Packages are
@@ -25,12 +25,12 @@ commit=${2:-}
 key=${SMARTROOM_PKG_KEY:?set SMARTROOM_PKG_KEY to the package signing key fingerprint}
 [[ $(uname -m) == aarch64 ]] || { echo "build on aarch64" >&2; exit 1; }
 src=$(mktemp -d); trap 'rm -rf "$src"' EXIT
-pkgs_repo=${SMARTROOM_PKGS_REPO:-https://github.com/ludagoo/omarchy-mac-pkgs.git}
+pkgs_repo=${SMARTROOM_PKGS_REPO:-https://github.com/smartroomtesting/omarchy-mac-pkgs.git}
 git clone -q "$pkgs_repo" "$src/pkgs"
 git -C "$src/pkgs" checkout -q "${commit:-origin/smartroom/edge}"
 commit=$(git -C "$src/pkgs" rev-parse HEAD)
 date=$(TZ=UTC0 git -C "$src/pkgs" show -s --format=%cd --date=format-local:%Y%m%d HEAD)
-fw_repo=${SMARTROOM_FIRMWARE_REPO:-https://github.com/ludagoo/smartroomcontrollerfirmware.git}
+fw_repo=${SMARTROOM_FIRMWARE_REPO:-https://github.com/smartroomtesting/smartroomcontrollerfirmware.git}
 if [[ -d $fw_repo ]]; then
   # makepkg clones git+file:// URLs; give it the repository's top, not a subdirectory.
   if [[ $(git -C "$fw_repo" rev-parse --is-bare-repository) == true ]]; then

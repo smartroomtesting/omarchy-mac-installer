@@ -125,6 +125,6 @@ for bad_case in "SMARTROOM_FIRMWARE_REPO=$t/fw SMARTROOM_FIRMWARE_COMMIT=no-such
 done
 
 # Without a firmware setting it clones the GitHub repository (not run offline).
-grep -qF 'SMARTROOM_FIRMWARE_REPO:-https://github.com/ludagoo/smartroomcontrollerfirmware.git' "$here/../build-packages" &&
+grep -qF 'SMARTROOM_FIRMWARE_REPO:-https://github.com/smartroomtesting/smartroomcontrollerfirmware.git' "$here/../build-packages" &&
   ok "the default firmware repository is the GitHub one" || bad "the default firmware repository is the GitHub one"
 exit $fail

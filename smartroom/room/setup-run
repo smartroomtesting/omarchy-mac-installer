@@ -2,7 +2,7 @@
 # The SmartRoom room layer. build-mac-image --smartroom runs this as setup/run
 # inside the image root (a chroot), after Omarchy's finalizer and before the
 # initramfs, the Limine activation and the @factory seal. Beside it:
-#   firmware/         ludagoo/smartroomcontrollerfirmware at the commit in
+#   firmware/         smartroomtesting/smartroomcontrollerfirmware at the commit in
 #                     firmware/COMMIT (branch omarchy-base)
 #   authorized_keys   the admin public keys (never a secret; not committed)
 #   overlay-exclude   overlay files the Omarchy base owns (never installed)

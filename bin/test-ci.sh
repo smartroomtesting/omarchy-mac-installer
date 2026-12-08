@@ -3,7 +3,7 @@
 # image-builder/test/all, and smartroom/test/all. No Mac, no root, no image build.
 #
 # smartroom/test/zero-touch-boot-test.sh reads the boot leaves from
-# SMARTROOM_PKGS_REPO (default ludagoo/omarchy-mac-pkgs, branch smartroom/edge)
+# SMARTROOM_PKGS_REPO (default smartroomtesting/omarchy-mac-pkgs, branch smartroom/edge)
 # unless SMARTROOM_MAC_BOOT is already set, or a sibling checkout
 # ../omarchy-mac-pkgs is present.
 #
@@ -92,7 +92,7 @@ if [[ -z ${SMARTROOM_MAC_BOOT:-} ]]; then
   if [[ -f $sibling/setup/limine-boot.sh ]]; then
     SMARTROOM_MAC_BOOT=$(cd "$sibling" && pwd)
   else
-    pkgs_repo=${SMARTROOM_PKGS_REPO:-https://github.com/ludagoo/omarchy-mac-pkgs.git}
+    pkgs_repo=${SMARTROOM_PKGS_REPO:-https://github.com/smartroomtesting/omarchy-mac-pkgs.git}
     pkgs_tmp=$(mktemp -d)
     echo "test-ci: cloning $pkgs_repo smartroom/edge (boot leaves)"
     git clone --depth 1 --branch smartroom/edge "$pkgs_repo" "$pkgs_tmp/pkgs"
