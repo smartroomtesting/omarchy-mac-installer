@@ -31,7 +31,8 @@ pkgs_commit=$(git -C "$t/pkgs" rev-parse HEAD)
 
 # The firmware repository: omarchy-base, and a feature branch one commit ahead
 # that the checkout is on. The base commit is late on 2026-11-20 at UTC-5, so
-# its UTC date is the 21st.
+# its UTC date is the 21st (04:30 UTC). pkgver is the UTC commit time, to the
+# second, so two releases built on one day still get different versions.
 git init -q -b omarchy-base "$t/fw"
 mkdir "$t/fw/sub"
 printf 'base\n' >"$t/fw/sub/file"
@@ -97,22 +98,22 @@ expect() {
 }
 
 run SMARTROOM_FIRMWARE_REPO="$t/fw"
-expect "local checkout, no commit" "file://$t/fw" "$feature_commit" 20261125
+expect "local checkout, no commit" "file://$t/fw" "$feature_commit" 20261125.080000
 
 run SMARTROOM_FIRMWARE_REPO="$t/fw/sub"
-expect "local checkout subdirectory" "file://$t/fw" "$feature_commit" 20261125
+expect "local checkout subdirectory" "file://$t/fw" "$feature_commit" 20261125.080000
 
 run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_FIRMWARE_COMMIT=omarchy-base
-expect "local checkout, a ref" "file://$t/fw" "$base_commit" 20261121
+expect "local checkout, a ref" "file://$t/fw" "$base_commit" 20261121.043000
 
 run SMARTROOM_FIRMWARE_REPO="$t/fw.git" SMARTROOM_FIRMWARE_COMMIT="${base_commit:0:12}"
-expect "local bare repository, a short SHA" "file://$t/fw.git" "$base_commit" 20261121
+expect "local bare repository, a short SHA" "file://$t/fw.git" "$base_commit" 20261121.043000
 
 run SMARTROOM_FIRMWARE_REPO="file://$t/fw.git"
-expect "URL, no commit (origin/omarchy-base)" "file://$t/fw.git" "$base_commit" 20261121
+expect "URL, no commit (origin/omarchy-base)" "file://$t/fw.git" "$base_commit" 20261121.043000
 
 run SMARTROOM_FIRMWARE_REPO="file://$t/fw.git" SMARTROOM_FIRMWARE_COMMIT="$feature_commit"
-expect "URL, a full SHA" "file://$t/fw.git" "$feature_commit" 20261125
+expect "URL, a full SHA" "file://$t/fw.git" "$feature_commit" 20261125.080000
 
 for bad_case in "SMARTROOM_FIRMWARE_REPO=$t/fw SMARTROOM_FIRMWARE_COMMIT=no-such-ref" \
                 "SMARTROOM_FIRMWARE_REPO=file://$t/fw.git SMARTROOM_FIRMWARE_COMMIT=no-such-ref" \
@@ -143,7 +144,7 @@ mkdir -p "$t/fw/packages/uncommitted"; printf 'pkgname=uncommitted\n' >"$t/fw/pa
 run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_BUILD_ARCH=aarch64
 built=$(cut -d' ' -f1 "$t/makepkg.log" 2>/dev/null | sort | xargs)
 if [[ $built == "omarchy-mac-boot smartroom-boot-os smartroom-machine smartroom-omarchy-helpers smartroom-release smartroom-room" ]] &&
-  ! grep -vqF -- " repo=file://$t/fw commit=$rooms_commit date=20261207 " "$t/makepkg.log"; then
+  ! grep -vqF -- " repo=file://$t/fw commit=$rooms_commit date=20261207.120000 " "$t/makepkg.log"; then
   ok "a firmware commit with packages/ builds its recipes at that commit"
 else
   bad "a firmware commit with packages/ builds its recipes at that commit (built: $built)"
