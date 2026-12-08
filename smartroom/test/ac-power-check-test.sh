@@ -15,7 +15,7 @@ mkroot() { # DIR [module-text] : a root that passes
   mkdir -p "$r/usr/lib/systemd/system" "$r/usr/local/sbin" "$r/etc/systemd/system/multi-user.target.wants" \
     "$r/usr/lib/modules/$kver/kernel/drivers/power/reset"
   printf '#!/bin/bash\n# pm-setting fallback\n' >"$r/usr/local/sbin/smartroom-ac-power"; chmod 755 "$r/usr/local/sbin/smartroom-ac-power"
-  printf '[Unit]\nConditionFirmware=|device-tree-compatible(apple,j475c)\nConditionFirmware=|device-tree-compatible(apple,j475d)\n[Install]\nWantedBy=multi-user.target\n' \
+  printf '[Unit]\nConditionFirmware=|device-tree-compatible(apple,j475c)\n[Install]\nWantedBy=multi-user.target\n' \
     >"$r/usr/lib/systemd/system/smartroom-ac-power.service"
   ln -s /usr/lib/systemd/system/smartroom-ac-power.service "$r/etc/systemd/system/multi-user.target.wants/smartroom-ac-power.service"
   printf 'x\0%s\0y' "$mod" >"$r/usr/lib/modules/$kver/kernel/drivers/power/reset/macsmc-reboot.ko"
@@ -33,8 +33,11 @@ mkroot "$t/a"; rm "$t/a/usr/local/sbin/smartroom-ac-power"
 ! run "$t/a" >/dev/null && ok "no tool fails" || bad "no tool fails"
 mkroot "$t/b"; rm "$t/b/etc/systemd/system/multi-user.target.wants/smartroom-ac-power.service"
 ! run "$t/b" >/dev/null && ok "an unit that is not enabled fails" || bad "an unit that is not enabled fails"
-mkroot "$t/c"; sed -i '/j475d/d' "$t/c/usr/lib/systemd/system/smartroom-ac-power.service"
-! run "$t/c" >/dev/null && ok "a unit that skips the M2 Ultra Studio fails" || bad "a unit that skips the M2 Ultra Studio fails"
+mkroot "$t/c"; sed -i '/j475c/d' "$t/c/usr/lib/systemd/system/smartroom-ac-power.service"
+! run "$t/c" >/dev/null && ok "a unit that skips the M2 Max Studio fails" || bad "a unit that skips the M2 Max Studio fails"
+# The firmware before the M2 Ultra was dropped also names j475d; that still passes.
+mkroot "$t/c2"; sed -i 's/^\(ConditionFirmware=|device-tree-compatible(apple,j475c)\)$/\1\nConditionFirmware=|device-tree-compatible(apple,j475d)/' "$t/c2/usr/lib/systemd/system/smartroom-ac-power.service"
+run "$t/c2" >/dev/null && ok "a unit that also names j475d passes" || bad "a unit that also names j475d passes"
 mkroot "$t/d" "other"; printf '#!/bin/bash\n' >"$t/d/usr/local/sbin/smartroom-ac-power"
 ! run "$t/d" >/dev/null && ok "a kernel without ac_power_mode and a tool without the fallback fails" || bad "no kernel switch and no fallback fails"
 mkroot "$t/e" "other"
