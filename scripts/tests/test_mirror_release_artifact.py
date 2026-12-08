@@ -243,8 +243,12 @@ class AppMirrorTests(unittest.TestCase):
         self.run_app()
 
     def run_main(self, endpoint):
+        # main() refuses to publish from any repository but the stopgap one
+        # (check_repository). Actions sets GITHUB_REPOSITORY to the repository
+        # under test, a fork's included, so name the publishing one here.
         environment = {"GH_TOKEN": "token", "R2_ENDPOINT": "https://a.r2.cloudflarestorage.com",
-                       "R2_ACCESS_KEY_ID": "id", "R2_SECRET_ACCESS_KEY": "secret"}
+                       "R2_ACCESS_KEY_ID": "id", "R2_SECRET_ACCESS_KEY": "secret",
+                       "GITHUB_REPOSITORY": mirror.catalog_release.stopgap_repo()}
         with unittest.mock.patch.dict("os.environ", environment), \
                 unittest.mock.patch.object(mirror.r2_s3.Endpoint, "parse", return_value=endpoint), \
                 unittest.mock.patch("sys.stdout", io.StringIO()), unittest.mock.patch("sys.stderr", io.StringIO()):
