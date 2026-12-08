@@ -29,7 +29,7 @@ Host: arm64 macOS 27.0 (`26A428`), Xcode 27.0 (`27A266a`), Swift 6.4, Python 3.1
 | Python compilation, shell syntax, Git whitespace | Passed |
 | Working tree at source qualification | Clean |
 
-Both configurations skipped `PrivateM3CatalogTests.testActualDraftThroughSealedCatalogTrustPath` because `OMARCHY_PRIVATE_CATALOG` was not supplied. Read-only live host inspection passed. Release compilation emitted three inherited weak-capture warnings at `PayloadPrefetch.swift:177,676` and `InstallerSession.swift:739`; the warning-bearing code was not changed by this response.
+Both configurations skipped `PrivateM3CatalogTests.testActualDraftThroughSealedCatalogTrustPath` because `OMARCHY_PRIVATE_CATALOG` was not supplied. Read-only live host inspection passed. Release compilation emitted three inherited weak-capture warnings in `PayloadPrefetch.swift` and `InstallerSession.swift`; the warning-bearing code was not changed by this response.
 
 Focused regressions failed before their corresponding fixes for helper wording, prepared-target diagnostics, and the session verification/quit boundary. The real manifest test is a compatibility characterization, not a reproduced defect. Ordinary initial installation already requires a verified payload, so delayed payload-wait coverage is defensive; it does not prove that Scott's multi-gigabyte wait is reachable from the current normal install screen.
 
