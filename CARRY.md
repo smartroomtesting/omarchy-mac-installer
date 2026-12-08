@@ -107,8 +107,25 @@ archive by fingerprint and pacman checks the archive's own signature.
 `smartroom/test/release-test.sh`, `signatures-test.sh` and
 `image-builder/test/test_release_repo.py` cover it.
 
-CI: all workflows on this fork are manual (`workflow_dispatch`-only), read-only
-and without secrets. `.github/workflows/check.yml` runs `bash bin/test-ci.sh`,
+CI: the workflows on this fork are manual (`workflow_dispatch`-only), read-only
+and without secrets, except the pull request tests and their merge gate.
+`.github/workflows/check-tests.yml` (workflow `tests`) runs `bash bin/test-ci.sh`
+on a pull request's head commit when a maintainer adds the `run-tests` label
+(the label comes off again, so adding it after the next push runs them again),
+or by hand for a pull request number or a ref. `.github/workflows/check-tests-required.yml`
+adds the check `tests-required`, which passes only when `tests` passed on the
+pull request's current head commit. Require `tests-required` in branch
+protection, not `tests`: a `tests` job skipped for another label counts as
+passing there. The tests run on `ubuntu-latest`. To use the SmartRoom build
+runners, register them with this repository (or share them with it through an
+organization runner group), then set the repository variable `CI_RUNS_ON` to
+`["self-hosted","linux","smartroom-build"]`. Only a pull request from this
+repository gets them; a fork's pull request and every run by hand stay on
+`ubuntu-latest`. A pull request runs the workflow files of its own branch, so a
+fork could edit them to ask for any runner this repository has: before
+registering runners here, require approval for every outside contributor's
+workflow run (Settings, Actions, General) and have the runner refuse a fork's
+job itself. `.github/workflows/check.yml` runs `bash bin/test-ci.sh` by hand,
 which executes `test/workflows.sh`, `test/all`, `image-builder/test/all`, and
 `smartroom/test/all` (cloning `smartroomtesting/omarchy-mac-pkgs` at `PKGS_REF` into a
 temporary directory unless `SMARTROOM_PKGS_REPO` is set). Inherited upstream
@@ -306,7 +323,7 @@ smartroom/sync-upstream.sh --merge    # merge main into smartroom/edge locally (
 
 After a sync: run `bash bin/test-ci.sh`, then build both images and desk-check them. Patch 2 is the one most likely to conflict: it touches the builder's package phases and `configure_image`; resolve by keeping every SmartRoom hunk behind `profile == smartroom`.
 
-All workflows in `.github/workflows/` are `workflow_dispatch`-only (checked by `test/workflows.sh`): none of the inherited upstream workflows (`mac-image`, `mac-upload`, `mac-catalog-sign`, `mac-promote`, `mac-app-release` and the rest) can trigger automatically on push or pull request.
+All workflows in `.github/workflows/` but the pull request tests and their gate (above) are `workflow_dispatch`-only (checked by `test/workflows.sh`): none of the inherited upstream workflows (`mac-image`, `mac-upload`, `mac-catalog-sign`, `mac-promote`, `mac-app-release` and the rest) can trigger automatically on push or pull request.
 
 ## Rules
 
