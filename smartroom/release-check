@@ -55,6 +55,6 @@ grep -qx "channel=$channel" "$dir/RELEASE" || fail "RELEASE channel is not $chan
 [[ $(sed -n 's/^repository_sha256=//p' "$dir/RELEASE") == "$(sha256sum "$dir/smartroom-release.db" | cut -d' ' -f1)" ]] ||
   fail "RELEASE names another database"
 extra=$(cd "$dir" && find . -maxdepth 1 -type f ! -name '*.sig' ! -name smartroom-release.db ! -name PACKAGES ! -name RELEASE -printf '%f\n' |
-  LC_ALL=C sort | comm -23 - <(cut -d'|' -f4 "$dir/PACKAGES" | LC_ALL=C sort))
+  LC_ALL=C sort | LC_ALL=C comm -23 - <(cut -d'|' -f4 "$dir/PACKAGES" | LC_ALL=C sort))
 [[ -z $extra ]] || fail "files PACKAGES does not name: $(paste -sd' ' <<<"$extra")"
 echo "release $(sed -n 's/^release=//p' "$dir/RELEASE"): $(wc -l <"$dir/PACKAGES") packages, signed by $key"
