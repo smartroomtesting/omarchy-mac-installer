@@ -44,6 +44,6 @@ Choosing **Install** and confirming the requested authorization begins disk chan
 
 ## 5. Report the result
 
-Use `Feedback.md`. First boot, Wi-Fi, display responsiveness, audio, explicit microphone selection, lid suspend/resume and a second normal boot are the initial checks. GPU acceleration, camera, Bluetooth, external displays, encryption and snapshots are not qualified by this image. Omit passwords, recovery keys and serial numbers from feedback.
+Write down the result. First boot, Wi-Fi, display responsiveness, audio, explicit microphone selection, lid suspend/resume and a second normal boot are the initial checks. GPU acceleration, camera, Bluetooth, external displays, encryption and snapshots are not qualified by this image. Omit passwords, recovery keys and serial numbers from feedback.
 
 This package refuses to replace an existing installer/helper. Ask Scott before installing a later installer version or removing the helper; this private build installs it under `/Library/PrivilegedHelperTools`.
