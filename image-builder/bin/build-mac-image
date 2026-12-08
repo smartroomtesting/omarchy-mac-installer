@@ -1564,8 +1564,8 @@ release_dir() {
 }
 
 # The release repository, from the package record: every installed archive
-# with its publisher's signature, a repo-add database that lists exactly the
-# record, and RELEASE. The build host signs the database, PACKAGES and RELEASE
+# (plus the machine packages, below) with its publisher's signature, a
+# repo-add database that lists exactly that record, and RELEASE. The build host signs the database, PACKAGES and RELEASE
 # (release_signer), and the signed database is the image's sync database for
 # [smartroom-release], so the room resolves its release without a network sync.
 build_release_repository() {
@@ -1573,7 +1573,17 @@ build_release_repository() {
   local dir
   dir=$(release_dir)
   [[ ! -e $dir ]] || fail "$dir already exists"
-  python3 "$ROOT/builder/release_repo.py" stage --records "$work/packages" --repositories "$repos" --cache "$package_cache" \
+  # The release also carries every smartroom-machine-<type> package the local
+  # smartroom repository built: the image installs none (one image serves
+  # several machine types), and an update installs the one that fits the
+  # room (firmware SPEC.md, "Room packages and machine types").
+  cp "$work/packages" "$work/release-packages"
+  if [[ -f $repos/smartroom/smartroom.db ]]; then
+    python3 "$ROOT/builder/release_repo.py" extra --records "$work/packages" --repository "$repos/smartroom" \
+      --prefix smartroom-machine- >>"$work/release-packages" 2>>"$logs/release.log" ||
+      fail "could not record the machine packages (logs/release.log)"
+  fi
+  python3 "$ROOT/builder/release_repo.py" stage --records "$work/release-packages" --repositories "$repos" --cache "$package_cache" \
     --local omarchy-candidates,smartroom --output "$dir" 2>>"$logs/release.log" ||
     fail "could not stage the release's packages (logs/release.log)"
   (cd "$dir" && repo-add -q smartroom-release.db.tar.gz $(cut -d'|' -f4 PACKAGES)) >>"$logs/release.log" 2>&1 ||

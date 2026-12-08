@@ -59,7 +59,14 @@ else
     awk '/^%NAME%$/ { getline; n = $0 } /^%VERSION%$/ { getline; v = $0 } END { print n, v }' "$desc"
   done | LC_ALL=C sort)
   recorded=$(awk -F'|' '{ print $1, $2 }' "$release/PACKAGES" 2>/dev/null | LC_ALL=C sort)
-  check "the installed packages are the release's PACKAGES exactly" test -n "$recorded" -a "$installed" = "$recorded"
-  [[ $installed == "$recorded" ]] || diff <(echo "$recorded") <(echo "$installed") | sed -n 's/^</  release has:/p; s/^>/  installed:  /p' | head -n 20
+  # One image serves every machine type of its line, so it installs no
+  # smartroom-machine-<type>; the release carries them for the update to
+  # install the room's own (firmware SPEC.md, "Room packages and machine
+  # types"). Every other release package is installed, and nothing else.
+  carried=$(grep '^smartroom-machine-' <<<"$recorded" | grep -vxF -f <(printf '%s\n' "$installed") || true)
+  expected=$(grep -vxF -f <(printf '%s\n' "$carried") <<<"$recorded" || true)
+  [[ -z $carried ]] || echo "carried for updates, not installed: $(cut -d' ' -f1 <<<"$carried" | paste -sd' ' -)"
+  check "the installed packages are the release's PACKAGES exactly" test -n "$recorded" -a "$installed" = "$expected"
+  [[ $installed == "$expected" ]] || diff <(echo "$expected") <(echo "$installed") | sed -n 's/^</  release has:/p; s/^>/  installed:  /p' | head -n 20
 fi
 exit $(( fails > 0 ))

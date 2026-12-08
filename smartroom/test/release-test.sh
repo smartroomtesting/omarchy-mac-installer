@@ -140,6 +140,7 @@ mkpkg() {
   mkpkg "$package_cache" base 3-2 core
   mkpkg "$repos/smartroom" omarchy-mac-boot 20261120-1 smartroom
   mkpkg "$package_cache" mesa-aurora 26.3-1 omarchy
+  mkpkg "$repos/smartroom" smartroom-machine-mac14-13 20261207-1 smartroom
 } >"$work/packages"
 printf 'stale\n' >"$target/var/lib/pacman/sync/core.db"
 printf 'stale\n' >"$target/var/lib/pacman/sync/omarchy-candidates.db"
@@ -153,7 +154,7 @@ dir=$(release_dir)
   cd -- "$(dirname -- "$dir")"
   "$here/../release-check" "$(basename -- "$dir")" "$key" "$smartroom_dir/key.asc" dev >/dev/null
 ) || bad "release-check accepts a relative directory"
-[[ $(cut -d'|' -f1 "$dir/PACKAGES" | paste -sd' ' -) == "base omarchy-mac-boot mesa-aurora" ]] || bad "PACKAGES is the record"
+[[ $(cut -d'|' -f1 "$dir/PACKAGES" | paste -sd' ' -) == "base omarchy-mac-boot mesa-aurora smartroom-machine-mac14-13" ]] || bad "PACKAGES is the record"
 grep -qx "package_set_sha256=$(package_set_sha256)" "$dir/RELEASE" || bad "RELEASE carries the image's package-set digest"
 grep -qx 'release=2026.11.20-studio-edge' "$dir/RELEASE" && grep -qx 'line=studio' "$dir/RELEASE" &&
   grep -qx 'channel=dev' "$dir/RELEASE" || bad "RELEASE names the release and its channel"
@@ -180,6 +181,17 @@ while IFS='|' read -r name version _; do
 done <"$dir/PACKAGES"
 "$here/../release-image-check" "$target" >"$s/image-check" || bad "a release image passes release-image-check: $(grep FAIL "$s/image-check")"
 grep -qx 'release=2026.11.20-studio-edge' "$s/image-check" || bad "release-image-check names the release"
+# The release carries every smartroom-machine-<type>; the image installs none.
+mv "$target/var/lib/pacman/local/smartroom-machine-mac14-13-20261207-1" "$s/machine.local"
+"$here/../release-image-check" "$target" >"$s/image-check" 2>&1 ||
+  bad "a machine package the image does not install passes: $(grep FAIL "$s/image-check")"
+grep -qx 'carried for updates, not installed: smartroom-machine-mac14-13' "$s/image-check" ||
+  bad "release-image-check names the carried machine package"
+mv "$target/var/lib/pacman/local/omarchy-mac-boot-20261120-1" "$s/boot.local"
+if "$here/../release-image-check" "$target" >"$s/image-check" 2>&1; then bad "any other release package missing fails the image"; fi
+mv "$s/boot.local" "$target/var/lib/pacman/local/omarchy-mac-boot-20261120-1"
+mv "$s/machine.local" "$target/var/lib/pacman/local/smartroom-machine-mac14-13-20261207-1"
+ok "the image may leave out the release's smartroom-machine-<type> packages, and only those"
 mkdir -p "$target/var/lib/pacman/local/extra-1-1"
 printf '%%NAME%%\nextra\n\n%%VERSION%%\n1-1\n\n' >"$target/var/lib/pacman/local/extra-1-1/desc"
 if "$here/../release-image-check" "$target" >"$s/image-check"; then bad "a package outside the release fails the image"; fi
