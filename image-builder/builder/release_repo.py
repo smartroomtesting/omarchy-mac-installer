@@ -22,6 +22,14 @@ read and switch.
                          writes DIR/PACKAGES, the records
   check-db --records FILE DB
                          the repository database lists exactly the records
+  extra --records FILE --repository DIR --prefix NAME-
+                         records (name|version|repository|file|sha256) for
+                         every package in DIR's database (DIR/<name>.db, a
+                         local repository) whose name starts with the prefix
+                         and that FILE does not record: packages the release
+                         carries though the image installs none of them (the
+                         smartroom-machine-<type> packages, one per machine
+                         type, of which an installed room carries one)
 """
 import argparse
 import base64
@@ -205,6 +213,25 @@ def check_db(args):
         fail(f'{args.database} is not the recorded package set')
 
 
+def extra(args):
+    recorded = {r[0] for r in read_records(args.records)}
+    repository = args.repository.name
+    database = args.repository / f'{repository}.db'
+    if not database.is_file():
+        fail(f'{database} is not a repository database')
+    lines = []
+    for (name, version), fields in sorted(database_entries(database).items()):
+        if not name.startswith(args.prefix) or name in recorded:
+            continue
+        filename = (fields.get('FILENAME') or [''])[0]
+        digest = (fields.get('SHA256SUM') or [''])[0]
+        archive = args.repository / filename
+        if not filename or '/' in filename or not SHA256.match(digest) or not archive.is_file() or sha256(archive) != digest:
+            fail(f'{name} {version}: {archive} is not the archive {database} lists')
+        lines.append(f'{name}|{version}|{repository}|{filename}|{digest}\n')
+    sys.stdout.write(''.join(lines))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -223,6 +250,10 @@ def main():
     command = commands.add_parser('check-db')
     command.add_argument('--records', type=Path, required=True)
     command.add_argument('database', type=Path)
+    command = commands.add_parser('extra')
+    command.add_argument('--records', type=Path, required=True)
+    command.add_argument('--repository', type=Path, required=True)
+    command.add_argument('--prefix', required=True)
     args = parser.parse_args()
     if args.command == 'check-release':
         print('version={}\nurl={}'.format(*read_release(args.file)))
@@ -234,6 +265,8 @@ def main():
         sys.stdout.write(mirror(args.version, args.url))
     elif args.command == 'stage':
         stage(args)
+    elif args.command == 'extra':
+        extra(args)
     else:
         check_db(args)
 
