@@ -1,0 +1,16 @@
+# Docs-reference lint (smartroom/test/docs_reference_lint.py). One entry per line:
+# kind, pattern, reason, separated by tabs.
+#   ref     a path a doc may name though it is not in this checkout
+#           (another repository's file, a branch, a retired or generated file);
+#           a fourth field limits it to the docs whose path matches
+#   lineref a line that is not a source line reference
+ref	^smartroom/(edge|main|edge-kernel-3)$	a git branch name, not a path
+ref	^smartroom/pkgbuilds/(smartroom-release|mesa-aurora|v4l2loopback-aurora)$	omarchy-mac-pkgs' recipes, named as pkgs'	^CARRY\.md$
+ref	^smartroom/room/owner-allow$	the retired owner-allow list; the line says it is gone	^CARRY\.md$
+ref	^Engine/artifacts$	where the generated engine archive is kept; git ignores Engine/artifacts/*.tar.gz
+ref	^column-map\.md$	a note of the upstream mt7932 extraction bundle that was not included	^Engine/overlay/ORIGINS-mt7932-policy\.md$
+ref	^(image-builder/builder/products/omarchy-mx-mac-aurora\.json|bin/omarchy-iso-make)$	the omarchy-iso-derived builder this repository no longer holds, as the doc's first paragraph says	^docs/aurora-private-pilot\.md$
+ref	^docs/engine-hardening\.md$	a doc on the codex/engine-hardening branch, named with that branch
+ref	^docs/site/content/02-install\.md$	the source repository's install page, named as the source repository's	^docs/extraction\.md$
+ref	^bin/omarchy-restore-image\.LICENSE$	removed from the engine archive, as the line says	^docs/extraction\.md$
+ref	^bin/omarchy$	the parent Omarchy repository's command router; the line says this repository does not contain it	^docs/pr29-review-validation\.md$
