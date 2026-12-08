@@ -133,12 +133,14 @@ for r in smartroom-room smartroom-machine; do
   mkdir -p "$t/fw/packages/$r"; printf 'pkgname=%s\n' "$r" >"$t/fw/packages/$r/PKGBUILD"
 done
 printf '#!/bin/bash\n' >"$t/fw/packages/room-files"
-for m in mac14-14 macmini8-1 mac14-13; do mkdir -p "$t/fw/machines/$m"; printf 'type=%s\n' "$m" >"$t/fw/machines/$m/machine.conf"; done
+for m in mac14-14:aarch64 macmini8-1:x86_64 mac14-13:aarch64; do
+  mkdir -p "$t/fw/machines/${m%:*}"; printf 'type=%s\narch=%s\n' "${m%:*}" "${m#*:}" >"$t/fw/machines/${m%:*}/machine.conf"
+done
 gitc -C "$t/fw" add -A
 GIT_COMMITTER_DATE='2026-12-07T12:00:00Z' gitc -C "$t/fw" commit -q -m rooms
 rooms_commit=$(git -C "$t/fw" rev-parse HEAD)
 mkdir -p "$t/fw/packages/uncommitted"; printf 'pkgname=uncommitted\n' >"$t/fw/packages/uncommitted/PKGBUILD"
-run SMARTROOM_FIRMWARE_REPO="$t/fw"
+run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_BUILD_ARCH=aarch64
 built=$(cut -d' ' -f1 "$t/makepkg.log" 2>/dev/null | sort | xargs)
 if [[ $built == "omarchy-mac-boot smartroom-boot-os smartroom-machine smartroom-omarchy-helpers smartroom-release smartroom-room" ]] &&
   ! grep -vqF -- " repo=file://$t/fw commit=$rooms_commit date=20261207 " "$t/makepkg.log"; then
@@ -147,11 +149,11 @@ else
   bad "a firmware commit with packages/ builds its recipes at that commit (built: $built)"
   sed 's/^/# /' "$t/stdout" "$t/makepkg.log" 2>/dev/null || true
 fi
-if [[ $(cat "$t/types.log" 2>/dev/null) == "smartroom-room types=mac14-13 mac14-14 macmini8-1"$'\n'"smartroom-machine types=mac14-13 mac14-14 macmini8-1" ||
-      $(cat "$t/types.log" 2>/dev/null) == "smartroom-machine types=mac14-13 mac14-14 macmini8-1"$'\n'"smartroom-room types=mac14-13 mac14-14 macmini8-1" ]]; then
-  ok "the firmware recipes get the machine types under machines/"
+if [[ $(cat "$t/types.log" 2>/dev/null) == "smartroom-room types=mac14-13 mac14-14"$'\n'"smartroom-machine types=mac14-13 mac14-14" ||
+      $(cat "$t/types.log" 2>/dev/null) == "smartroom-machine types=mac14-13 mac14-14"$'\n'"smartroom-room types=mac14-13 mac14-14" ]]; then
+  ok "the firmware recipes get the machine types of the build's architecture"
 else
-  bad "the firmware recipes get the machine types under machines/"; sed 's/^/# /' "$t/types.log" 2>/dev/null || true
+  bad "the firmware recipes get the machine types of the build's architecture"; sed 's/^/# /' "$t/types.log" 2>/dev/null || true
 fi
 rm -rf "$t/fw/packages/uncommitted"
 
