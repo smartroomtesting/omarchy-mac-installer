@@ -58,6 +58,7 @@ printf '%s repo=%s commit=%s date=%s pkgs=%s pkgsdate=%s\n' "$pkg" "${SMARTROOM_
   "${SMARTROOM_FIRMWARE_COMMIT-unset}" "${SMARTROOM_FIRMWARE_DATE-unset}" \
   "${SMARTROOM_MAC_PKGS_COMMIT-unset}" "${SMARTROOM_MAC_PKGS_DATE-unset}" >>"$MAKEPKG_LOG"
 [[ -z ${SMARTROOM_MACHINE_TYPES:-} ]] || printf '%s types=%s\n' "$pkg" "$SMARTROOM_MACHINE_TYPES" >>"$MAKEPKG_TYPES"
+[[ -z ${SMARTROOM_MACHINE_TYPES:-} ]] || printf '%s args=%s\n' "$pkg" "$*" >>"$MAKEPKG_ARGS"
 : >"$PKGDEST/$pkg-1-1-any.pkg.tar.zst"
 EOF
 cat >"$t/bin/repo-add" <<'EOF'
@@ -73,10 +74,10 @@ chmod +x "$t/bin"/*
 
 # run NAME=VALUE...: build-packages with only the given firmware settings.
 run() {
-  rm -rf "$t/out" "$t/makepkg.log" "$t/types.log"
+  rm -rf "$t/out" "$t/makepkg.log" "$t/types.log" "$t/args.log"
   env -u SMARTROOM_FIRMWARE_REPO -u SMARTROOM_FIRMWARE_COMMIT -u SMARTROOM_FIRMWARE_DATE \
     -u SMARTROOM_EDGE_BOOT_PACKAGES -u SMARTROOM_ROOM_PACKAGES \
-    PATH="$t/bin:$PATH" MAKEPKG_LOG="$t/makepkg.log" MAKEPKG_TYPES="$t/types.log" SMARTROOM_PKG_KEY=TESTKEY SMARTROOM_PKGS_REPO="$t/pkgs" \
+    PATH="$t/bin:$PATH" MAKEPKG_LOG="$t/makepkg.log" MAKEPKG_TYPES="$t/types.log" MAKEPKG_ARGS="$t/args.log" SMARTROOM_PKG_KEY=TESTKEY SMARTROOM_PKGS_REPO="$t/pkgs" \
     "$@" bash "$t/tree/smartroom/build-packages" "$t/out" >"$t/stdout" 2>&1
 }
 # expect NAME REPO COMMIT DATE: every makepkg got them and SOURCE names the commit.
@@ -155,6 +156,14 @@ if [[ $(cat "$t/types.log" 2>/dev/null) == "smartroom-room types=mac14-13 mac14-
   ok "the firmware recipes get the machine types of the build's architecture"
 else
   bad "the firmware recipes get the machine types of the build's architecture"; sed 's/^/# /' "$t/types.log" 2>/dev/null || true
+fi
+# The room recipes depend on room programs (grim) that the build host need not
+# have, and the runner cannot sudo pacman: they build with --nodeps, never
+# --syncdeps (dev release run 48063752274 failed on exactly that).
+if (( $(grep -c ' args=.*--nodeps' "$t/args.log" 2>/dev/null) == 2 )) && ! grep -q -- '--syncdeps' "$t/args.log"; then
+  ok "the firmware recipes build with --nodeps, not --syncdeps"
+else
+  bad "the firmware recipes build with --nodeps, not --syncdeps"; sed 's/^/# /' "$t/args.log" 2>/dev/null || true
 fi
 rm -rf "$t/fw/packages/uncommitted"
 

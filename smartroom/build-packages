@@ -134,10 +134,15 @@ if git -C "$fw_git" cat-file -e "$fw_commit:packages" 2>/dev/null; then
         echo "$type"
       fi
     done | xargs)
+  # --nodeps: the room packages are files for a room, not programs this host
+  # runs, so their depends (grim and the like) belong in the release, not on the
+  # build host, and the runner cannot sudo pacman to fetch them anyway. Their only
+  # makedepends is git, which this script already needs. The Mini job builds the
+  # same recipes with --nodeps too (firmware bin/smartroom-mini-room-packages).
   for recipe in "$src"/fw-recipes/packages/*/PKGBUILD; do
     (cd "${recipe%/PKGBUILD}" && SMARTROOM_FIRMWARE_REPO=$fw_repo_url SMARTROOM_FIRMWARE_COMMIT=$fw_commit \
       SMARTROOM_FIRMWARE_DATE=$fw_date SMARTROOM_MACHINE_TYPES=$machine_types \
-      PKGDEST="$out/repo" makepkg --force --cleanbuild --syncdeps --noconfirm --sign --key "$key") ||
+      PKGDEST="$out/repo" makepkg --force --cleanbuild --nodeps --noconfirm --sign --key "$key") ||
       { echo "the firmware recipe ${recipe#"$src"/fw-recipes/} did not build" >&2; exit 1; }
   done
 fi
