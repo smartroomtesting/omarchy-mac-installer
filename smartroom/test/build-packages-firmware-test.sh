@@ -56,6 +56,7 @@ pkg=${PWD##*/}
 printf '%s repo=%s commit=%s date=%s pkgs=%s pkgsdate=%s\n' "$pkg" "${SMARTROOM_FIRMWARE_REPO-unset}" \
   "${SMARTROOM_FIRMWARE_COMMIT-unset}" "${SMARTROOM_FIRMWARE_DATE-unset}" \
   "${SMARTROOM_MAC_PKGS_COMMIT-unset}" "${SMARTROOM_MAC_PKGS_DATE-unset}" >>"$MAKEPKG_LOG"
+[[ -z ${SMARTROOM_MACHINE_TYPES:-} ]] || printf '%s types=%s\n' "$pkg" "$SMARTROOM_MACHINE_TYPES" >>"$MAKEPKG_TYPES"
 : >"$PKGDEST/$pkg-1-1-any.pkg.tar.zst"
 EOF
 cat >"$t/bin/repo-add" <<'EOF'
@@ -71,10 +72,10 @@ chmod +x "$t/bin"/*
 
 # run NAME=VALUE...: build-packages with only the given firmware settings.
 run() {
-  rm -rf "$t/out" "$t/makepkg.log"
+  rm -rf "$t/out" "$t/makepkg.log" "$t/types.log"
   env -u SMARTROOM_FIRMWARE_REPO -u SMARTROOM_FIRMWARE_COMMIT -u SMARTROOM_FIRMWARE_DATE \
     -u SMARTROOM_EDGE_BOOT_PACKAGES -u SMARTROOM_ROOM_PACKAGES \
-    PATH="$t/bin:$PATH" MAKEPKG_LOG="$t/makepkg.log" SMARTROOM_PKG_KEY=TESTKEY SMARTROOM_PKGS_REPO="$t/pkgs" \
+    PATH="$t/bin:$PATH" MAKEPKG_LOG="$t/makepkg.log" MAKEPKG_TYPES="$t/types.log" SMARTROOM_PKG_KEY=TESTKEY SMARTROOM_PKGS_REPO="$t/pkgs" \
     "$@" bash "$t/tree/smartroom/build-packages" "$t/out" >"$t/stdout" 2>&1
 }
 # expect NAME REPO COMMIT DATE: every makepkg got them and SOURCE names the commit.
@@ -123,6 +124,36 @@ for bad_case in "SMARTROOM_FIRMWARE_REPO=$t/fw SMARTROOM_FIRMWARE_COMMIT=no-such
     bad "an unresolvable firmware commit stops before any build (${bad_case##*/})"
   fi
 done
+
+# A firmware commit with room packages: build-packages also builds every
+# recipe under its packages/ (from the commit, not the working tree) and
+# passes the machine types under machines/.
+gitc -C "$t/fw" checkout -q -b rooms "$feature_commit"
+for r in smartroom-room smartroom-machine; do
+  mkdir -p "$t/fw/packages/$r"; printf 'pkgname=%s\n' "$r" >"$t/fw/packages/$r/PKGBUILD"
+done
+printf '#!/bin/bash\n' >"$t/fw/packages/room-files"
+for m in mac14-14 macmini8-1 mac14-13; do mkdir -p "$t/fw/machines/$m"; printf 'type=%s\n' "$m" >"$t/fw/machines/$m/machine.conf"; done
+gitc -C "$t/fw" add -A
+GIT_COMMITTER_DATE='2026-12-07T12:00:00Z' gitc -C "$t/fw" commit -q -m rooms
+rooms_commit=$(git -C "$t/fw" rev-parse HEAD)
+mkdir -p "$t/fw/packages/uncommitted"; printf 'pkgname=uncommitted\n' >"$t/fw/packages/uncommitted/PKGBUILD"
+run SMARTROOM_FIRMWARE_REPO="$t/fw"
+built=$(cut -d' ' -f1 "$t/makepkg.log" 2>/dev/null | sort | xargs)
+if [[ $built == "omarchy-mac-boot smartroom-boot-os smartroom-machine smartroom-omarchy-helpers smartroom-release smartroom-room" ]] &&
+  ! grep -vqF -- " repo=file://$t/fw commit=$rooms_commit date=20261207 " "$t/makepkg.log"; then
+  ok "a firmware commit with packages/ builds its recipes at that commit"
+else
+  bad "a firmware commit with packages/ builds its recipes at that commit (built: $built)"
+  sed 's/^/# /' "$t/stdout" "$t/makepkg.log" 2>/dev/null || true
+fi
+if [[ $(cat "$t/types.log" 2>/dev/null) == "smartroom-room types=mac14-13 mac14-14 macmini8-1"$'\n'"smartroom-machine types=mac14-13 mac14-14 macmini8-1" ||
+      $(cat "$t/types.log" 2>/dev/null) == "smartroom-machine types=mac14-13 mac14-14 macmini8-1"$'\n'"smartroom-room types=mac14-13 mac14-14 macmini8-1" ]]; then
+  ok "the firmware recipes get the machine types under machines/"
+else
+  bad "the firmware recipes get the machine types under machines/"; sed 's/^/# /' "$t/types.log" 2>/dev/null || true
+fi
+rm -rf "$t/fw/packages/uncommitted"
 
 # Without a firmware setting it clones the GitHub repository (not run offline).
 grep -qF 'SMARTROOM_FIRMWARE_REPO:-https://github.com/smartroomtesting/smartroomcontrollerfirmware.git' "$here/../build-packages" &&

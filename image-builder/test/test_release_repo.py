@@ -188,6 +188,49 @@ class ReleaseRepo(unittest.TestCase):
             database(self.dir / f'{name}.db', entries)
             self.assertNotEqual(run('check-db', '--records', records, self.dir / f'{name}.db', check=False).returncode, 0, name)
 
+    def test_extra_records_the_machine_packages_the_image_does_not_install(self):
+        repos, cache, out, records = self.fixture()
+        smartroom = repos / 'smartroom'
+        m1, m2 = b'machine one', b'machine two'
+        (smartroom / 'smartroom-machine-a-1-1-any.pkg.tar.zst').write_bytes(m1)
+        (smartroom / 'smartroom-machine-b-1-1-any.pkg.tar.zst').write_bytes(m2)
+        b = (smartroom / 'b-2-1-any.pkg.tar.zst').read_bytes()
+        database(smartroom / 'smartroom.db', [
+            ('b', '2-1', 'b-2-1-any.pkg.tar.zst', sha(b)),
+            ('smartroom-machine-a', '1-1', 'smartroom-machine-a-1-1-any.pkg.tar.zst', sha(m1)),
+            ('smartroom-machine-b', '1-1', 'smartroom-machine-b-1-1-any.pkg.tar.zst', sha(m2)),
+        ])
+        result = run('extra', '--records', records, '--repository', smartroom, '--prefix', 'smartroom-machine-')
+        self.assertEqual(result.stdout,
+                         f'smartroom-machine-a|1-1|smartroom|smartroom-machine-a-1-1-any.pkg.tar.zst|{sha(m1)}\n'
+                         f'smartroom-machine-b|1-1|smartroom|smartroom-machine-b-1-1-any.pkg.tar.zst|{sha(m2)}\n')
+        # A recorded (installed) machine package is not listed twice.
+        recorded = self.dir / 'with-a'
+        recorded.write_text(records.read_text() +
+                            f'smartroom-machine-a|1-1|smartroom|smartroom-machine-a-1-1-any.pkg.tar.zst|{sha(m1)}\n')
+        result = run('extra', '--records', recorded, '--repository', smartroom, '--prefix', 'smartroom-machine-')
+        self.assertEqual(result.stdout,
+                         f'smartroom-machine-b|1-1|smartroom|smartroom-machine-b-1-1-any.pkg.tar.zst|{sha(m2)}\n')
+        # The combined records stage like any other (each archive has its .sig).
+        for name in ('smartroom-machine-a', 'smartroom-machine-b'):
+            (smartroom / f'{name}-1-1-any.pkg.tar.zst.sig').write_bytes(b'sig')
+        both = self.dir / 'both'
+        both.write_text(records.read_text() + run('extra', '--records', records, '--repository', smartroom,
+                                                   '--prefix', 'smartroom-machine-').stdout)
+        run('stage', '--records', both, '--repositories', repos, '--cache', cache, '--local', 'smartroom', '--output', out)
+        self.assertTrue((out / 'smartroom-machine-b-1-1-any.pkg.tar.zst.sig').is_file())
+
+    def test_extra_refuses_an_archive_the_database_does_not_describe(self):
+        repos, cache, out, records = self.fixture()
+        smartroom = repos / 'smartroom'
+        (smartroom / 'smartroom-machine-a-1-1-any.pkg.tar.zst').write_bytes(b'other bytes')
+        database(smartroom / 'smartroom.db', [
+            ('smartroom-machine-a', '1-1', 'smartroom-machine-a-1-1-any.pkg.tar.zst', sha(b'machine one'))])
+        result = run('extra', '--records', records, '--repository', smartroom, '--prefix', 'smartroom-machine-',
+                     check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is not the archive', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
