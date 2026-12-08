@@ -50,8 +50,8 @@ else
   fw_ref=HEAD
 fi
 fw_commit=$(git -C "$fw_git" rev-parse --verify "$fw_ref^{commit}")
-fw_date=$(TZ=UTC0 git -C "$fw_git" show -s --format=%cd --date=format-local:%Y%m%d "$fw_commit")
-[[ $fw_commit =~ ^[0-9a-f]{40}$ && $fw_date =~ ^[0-9]{8}$ ]] ||
+fw_date=$(TZ=UTC0 git -C "$fw_git" show -s --format=%cd --date=format-local:%Y%m%d.%H%M%S "$fw_commit")
+[[ $fw_commit =~ ^[0-9a-f]{40}$ && $fw_date =~ ^[0-9]{8}\.[0-9]{6}$ ]] ||
   { echo "cannot resolve the firmware commit ($fw_repo $fw_ref)" >&2; exit 1; }
 mkdir -p "$out/repo"
 packages=(smartroom-omarchy-helpers omarchy-mac-boot smartroom-boot-os smartroom-release)
