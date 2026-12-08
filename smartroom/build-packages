@@ -8,7 +8,9 @@
 # OUT gets repo/ (packages, signatures, smartroom.db), key.asc, key.fpr and
 # SOURCE (the pkgs and firmware commits it was built from).
 #
-# smartroom-release is built from the firmware repository, pinned like the pkgs
+# smartroom-release, and the firmware's own recipes under packages/ (the room
+# packages smartroom-room and smartroom-machine-<type>), are built from the
+# firmware repository, pinned like the pkgs
 # commit: SMARTROOM_FIRMWARE_REPO is its git URL (default the GitHub repository)
 # or a local checkout directory (a release workflow's own checkout), and
 # SMARTROOM_FIRMWARE_COMMIT the commit or ref to build (default origin/omarchy-base
@@ -114,6 +116,23 @@ for pkg in "${packages[@]}"; do
     PKGDEST="$out/repo" makepkg --force --cleanbuild --syncdeps --noconfirm --sign --key "$key") ||
     { git_diagnostics "$src/$pkg"; exit 1; }
 done
+# The room packages (firmware SPEC.md, "Room packages and machine types"):
+# every recipe under packages/ in the firmware at the same commit
+# (smartroom-room, and the split smartroom-machine-<type> with one package per
+# machines/<type>/). The recipes come from that commit, never a working tree.
+# A firmware commit from before the room packages has no packages/ and builds
+# none.
+if git -C "$fw_git" cat-file -e "$fw_commit:packages" 2>/dev/null; then
+  mkdir -p "$src/fw-recipes"
+  git -C "$fw_git" archive "$fw_commit" packages | tar -x -C "$src/fw-recipes"
+  machine_types=$(git -C "$fw_git" ls-tree -d --name-only "$fw_commit" machines/ | sed 's,^machines/,,' | LC_ALL=C sort | xargs)
+  for recipe in "$src"/fw-recipes/packages/*/PKGBUILD; do
+    (cd "${recipe%/PKGBUILD}" && SMARTROOM_FIRMWARE_REPO=$fw_repo_url SMARTROOM_FIRMWARE_COMMIT=$fw_commit \
+      SMARTROOM_FIRMWARE_DATE=$fw_date SMARTROOM_MACHINE_TYPES=$machine_types \
+      PKGDEST="$out/repo" makepkg --force --cleanbuild --syncdeps --noconfirm --sign --key "$key") ||
+      { echo "the firmware recipe ${recipe#"$src"/fw-recipes/} did not build" >&2; exit 1; }
+  done
+fi
 # The network camera module (v4l2loopback-aurora) is built for exactly the kernel
 # in this repo: against that kernel's headers, unpacked here, never installed on
 # this host. --nodeps: its depends is that same kernel, which this host does not run.
