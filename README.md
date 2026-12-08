@@ -154,7 +154,7 @@ Open an issue at [omacom/omarchy-mac-installer issues](https://github.com/omacom
 
 ## Contributing
 
-There is no `CONTRIBUTING.md`; the conventions below come from `AGENTS.md` and `docs/validation.md`.
+There is no contributing guide; the conventions below come from `AGENTS.md` and `docs/validation.md`.
 
 **Build and test from source.**
 
