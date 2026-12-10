@@ -254,6 +254,33 @@ sed -i 's/^channel=production$/channel=dev/' "$dir/RELEASE"
 sign_release "$dir" RELEASE
 ok "release-check matches the channel and the production fingerprint"
 
+# Flatten lifts the repository to the top of the image output. The image
+# build's own files sit beside PACKAGES and are not packages.
+for name in IMAGE PROVENANCE INSPECTION installer_data.json inputs build-info.txt release-signing.log \
+  smartroomcontrollerfirmware-2026.12.08.iso \
+  smartroomcontroller-firmware-2026.11.20-aarch64-apple-silicon-mac-edge-os-package.zip; do
+  printf 'x\n' >"$dir/$name"
+done
+"$here/../release-check" "$dir" "$key" "$smartroom_dir/key.asc" dev >/dev/null \
+  || bad "release-check refuses the image files beside a flattened repository"
+rm -f "$dir/IMAGE" "$dir/PROVENANCE" "$dir/INSPECTION" "$dir/installer_data.json" "$dir/inputs" \
+  "$dir/build-info.txt" "$dir/release-signing.log" "$dir/smartroomcontrollerfirmware-2026.12.08.iso" \
+  "$dir/smartroomcontroller-firmware-2026.11.20-aarch64-apple-silicon-mac-edge-os-package.zip"
+printf 'x\n' >"$dir/notes.txt"
+if "$here/../release-check" "$dir" "$key" "$smartroom_dir/key.asc" dev >/dev/null 2>"$s/ch.err"; then
+  bad "release-check accepts a file the repository does not name"
+fi
+grep -q 'files PACKAGES does not name: notes.txt' "$s/ch.err" || bad "an unnamed file is the failure: $(<"$s/ch.err")"
+rm -f "$dir/notes.txt"
+printf 'x\n' >"$dir/stray-1-1-any.pkg.tar.xz"
+if "$here/../release-check" "$dir" "$key" "$smartroom_dir/key.asc" dev >/dev/null 2>"$s/ch.err"; then
+  bad "release-check accepts a package PACKAGES does not name"
+fi
+grep -q 'files PACKAGES does not name: stray-1-1-any.pkg.tar.xz' "$s/ch.err" ||
+  bad "an unnamed package is the failure: $(<"$s/ch.err")"
+rm -f "$dir/stray-1-1-any.pkg.tar.xz"
+ok "release-check allows the image files beside a flattened repository, and nothing else"
+
 mkdir -p "$release_root/v-bad"
 : >"$release_root/v-bad/file"
 if (sign_release "$release_root/v-bad" ../file) 2>/dev/null; then bad "the host signs only file names inside the release directory"; fi
