@@ -8,6 +8,11 @@
 # must record that channel. Production must be the production fingerprint;
 # dev must not be. defer skips only that fingerprint rule: the build signs
 # with its own key, and a later job signs again with the channel key.
+#
+# bin/smartroom-release-flatten lifts that repository to the top of the image
+# output, so DIR may also hold the image build's own files (IMAGE, PROVENANCE,
+# the OS zip, the Mini ISO). Those are not packages. Any other file, and any
+# package archive PACKAGES does not name, still fails.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 dir=${1:?Usage: smartroom/release-check DIR FINGERPRINT KEY.ASC CHANNEL}
@@ -56,5 +61,19 @@ grep -qx "channel=$channel" "$dir/RELEASE" || fail "RELEASE channel is not $chan
   fail "RELEASE names another database"
 extra=$(cd "$dir" && find . -maxdepth 1 -type f ! -name '*.sig' ! -name smartroom-release.db ! -name PACKAGES ! -name RELEASE -printf '%f\n' |
   LC_ALL=C sort | LC_ALL=C comm -23 - <(cut -d'|' -f4 "$dir/PACKAGES" | LC_ALL=C sort))
+# The image build's own files, left beside the repository when it is flattened
+# to the top of the tree. Not packages, so PACKAGES does not name them.
+image_file() {
+  case $1 in
+    IMAGE|PROVENANCE|INSPECTION|installer_data.json|inputs|build-info.txt|release-signing.log) return 0 ;;
+    *.iso|*-os-package.zip) return 0 ;;
+  esac
+  return 1
+}
+if [[ -n $extra ]]; then
+  extra=$(while IFS= read -r name; do
+    image_file "$name" || printf '%s\n' "$name"
+  done <<<"$extra")
+fi
 [[ -z $extra ]] || fail "files PACKAGES does not name: $(paste -sd' ' <<<"$extra")"
 echo "release $(sed -n 's/^release=//p' "$dir/RELEASE"): $(wc -l <"$dir/PACKAGES") packages, signed by $key"
