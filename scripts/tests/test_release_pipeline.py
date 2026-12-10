@@ -427,6 +427,14 @@ def hosted(job: str) -> bool:
     return re.fullmatch(r"(ubuntu|macos|windows)-[0-9a-z.-]+", runs_on(job)) is not None
 
 
+# The one job that may leave GitHub-hosted runners on a pull request: the tests
+# job of check-tests.yml, on the runners the CI_RUNS_ON variable names, and only
+# for a pull request from this repository. A fork's, a run by hand, or an unset
+# variable gets ubuntu-latest. It never names the lab runner.
+SAME_REPO_RUNNER = ("${{ github.event.pull_request.head.repo.full_name == github.repository "
+                    "&& vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-latest' }}")
+
+
 class AcceptanceJobs(unittest.TestCase):
     """mac-acceptance.yml: a GitHub-hosted guard in front of the VM runner,
     and a GitHub-hosted attestation after it."""
@@ -466,6 +474,10 @@ class AcceptanceJobs(unittest.TestCase):
             for job, body in jobs(workflow).items():
                 if field(body, "uses") or hosted(body):
                     continue
+                if runs_on(body) == SAME_REPO_RUNNER:
+                    # The pull request tests: test_only_the_pull_request_tests_
+                    # leave_hosted_runners_and_never_for_a_fork covers them.
+                    continue
                 with self.subTest(f"{workflow.name} {job}"):
                     if "guard" in field(body, "needs"):
                         guard = jobs(workflow)["guard"]
@@ -485,10 +497,20 @@ class AcceptanceJobs(unittest.TestCase):
                 continue
             with self.subTest(workflow.name):
                 for job, body in jobs(workflow).items():
-                    self.assertTrue(hosted(body) or field(body, "uses").startswith("./"), f"{job} runs on {runs_on(body)}")
+                    self.assertTrue(hosted(body) or field(body, "uses").startswith("./") or runs_on(body) == SAME_REPO_RUNNER,
+                                    f"{job} runs on {runs_on(body)}")
                 self.assertNotIn("omarchy-m2-lab", text(workflow))
-                self.assertNotIn("self-hosted", text(workflow))
+                # A comment may say what to put in CI_RUNS_ON; no line routes a job there.
+                self.assertNotIn("self-hosted", "\n".join(lines(workflow)))
                 self.assertNotIn("mac-acceptance.yml", text(workflow))
+
+    def test_only_the_pull_request_tests_leave_hosted_runners_and_never_for_a_fork(self):
+        found = [(workflow.name, job) for workflow in sorted(WORKFLOWS.glob("*.yml"))
+                 for job, body in jobs(workflow).items() if runs_on(body) == SAME_REPO_RUNNER]
+        self.assertEqual(found, [("check-tests.yml", "tests")])
+        self.assertEqual(triggers(WORKFLOWS / "check-tests.yml"), {"pull_request", "workflow_dispatch"})
+        self.assertNotIn("pull_request_target", text(WORKFLOWS / "check-tests.yml"))
+        self.assertNotIn("secrets.", text(WORKFLOWS / "check-tests.yml"))
 
     def test_the_default_runner_is_the_lab_label_in_every_place(self):
         body = text(ACCEPTANCE)

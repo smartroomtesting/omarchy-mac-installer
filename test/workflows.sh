@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Every workflow is dispatch-only, or a workflow_call that a dispatch workflow uses.
-# pull_request_target is forbidden as a trigger. Refusal strings inside a job stay.
+# Every workflow is dispatch-only, or a workflow_call that a dispatch workflow uses,
+# except the pull request tests (check-tests.yml: the run-tests label or by hand)
+# and their merge gate (check-tests-required.yml: pull request events and after a
+# tests run). pull_request_target is forbidden as a trigger. Refusal strings inside
+# a job stay.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 - "$ROOT/.github/workflows" <<'PY'
@@ -13,6 +16,11 @@ root = Path(sys.argv[1])
 files = sorted(root.glob("*.yml"))
 assert files, "no workflows"
 allowed = {"workflow_dispatch", "workflow_call"}
+# The only workflows with other triggers, and exactly those triggers.
+exceptions = {
+    "check-tests.yml": ["pull_request", "workflow_dispatch"],
+    "check-tests-required.yml": ["pull_request", "workflow_run"],
+}
 forbidden = ("push", "pull_request", "pull_request_target", "schedule", "workflow_run", "release", "repository_dispatch")
 callers = {}
 texts = {}
@@ -33,6 +41,12 @@ def on_map(data, name):
 for path in files:
     data = yaml.safe_load(texts[path.name])
     keys = list(on_map(data, path.name))
+    if path.name in exceptions:
+        if sorted(keys) != exceptions[path.name]:
+            raise SystemExit(f"{path.name}: triggers must be {exceptions[path.name]}, got {keys}")
+        if "pull_request_target" in texts[path.name]:
+            raise SystemExit(f"{path.name}: names pull_request_target")
+        continue
     if not keys or any(key not in allowed for key in keys):
         raise SystemExit(f"{path.name}: triggers must be workflow_dispatch and/or workflow_call, got {keys}")
     for word in forbidden:
@@ -54,6 +68,59 @@ if not re.search(r"uses: actions/checkout@[0-9a-f]{40} # v[0-9]", texts["check.y
     raise SystemExit("check.yml checkout is not pinned")
 if (step.get("with") or {}).get("persist-credentials") is not False:
     raise SystemExit("check.yml checkout keeps credentials")
-print(f"workflows: {len(files)} dispatch-only or called")
+# The pull request tests: the label or by hand only; the job named tests runs
+# bin/test-ci.sh on the picked commit, on ubuntu-latest unless CI_RUNS_ON names
+# runners, and then only for a pull request from this repository; its own
+# cancelling group; a clean workspace at the end. The gate passes only on a
+# tests check on the head commit and runs nothing from the pull request.
+tests = yaml.safe_load(texts["check-tests.yml"])
+gate = yaml.safe_load(texts["check-tests-required.yml"])
+on = on_map(tests, "check-tests.yml")
+if on["pull_request"] != {"types": ["labeled"]}:
+    raise SystemExit(f"check-tests.yml: pull_request must be types [labeled], got {on['pull_request']!r}")
+if set(on["workflow_dispatch"]["inputs"]) != {"pr", "ref"}:
+    raise SystemExit("check-tests.yml: dispatch inputs are pr and ref")
+if tests.get("permissions") != {"contents": "read"} or "secrets." in texts["check-tests.yml"]:
+    raise SystemExit("check-tests.yml: reads only and names no secret")
+job = tests["jobs"]["tests"]
+# Named tests only when it tests the commit its check is recorded on.
+if job.get("name") != ("${{ (github.event_name == 'pull_request' || needs.prepare.outputs.sha == github.sha) && 'tests' "
+                       "|| format('tests of {0}', inputs.pr != '' && format('#{0}', inputs.pr) || inputs.ref) }}"):
+    raise SystemExit(f"check-tests.yml: the tests job's name {job.get('name')!r}")
+if job.get("needs") != "prepare" or job.get("permissions") != {"contents": "read"}:
+    raise SystemExit("check-tests.yml: the tests job needs prepare and reads only")
+if "github.event.label.name == 'run-tests'" not in tests["jobs"]["prepare"].get("if", ""):
+    raise SystemExit("check-tests.yml: prepare does not wait for the run-tests label")
+if job["runs-on"] != ("${{ github.event.pull_request.head.repo.full_name == github.repository "
+                      "&& vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-latest' }}"):
+    raise SystemExit(f"check-tests.yml: runs-on {job['runs-on']!r}")
+conc = job.get("concurrency") or {}
+if conc.get("group") != "ci-tests-${{ github.repository }}-${{ github.event.label.name == 'run-tests' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}" or conc.get("cancel-in-progress") is not True:
+    raise SystemExit(f"check-tests.yml: the tests job's group {conc!r}")
+if not str(job.get("timeout-minutes", "")).isdigit():
+    raise SystemExit("check-tests.yml: the tests job has no timeout")
+steps = job["steps"]
+co = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+if (co["with"].get("ref") != "${{ needs.prepare.outputs.sha }}" or co["with"].get("clean") is not True
+        or co["with"].get("persist-credentials") is not False):
+    raise SystemExit("check-tests.yml: checkout is not the picked commit, cleaned, without credentials")
+if not any(s.get("run") == "bash bin/test-ci.sh" for s in steps):
+    raise SystemExit("check-tests.yml: the tests job does not run bin/test-ci.sh")
+if steps[-1].get("if") != "always()" or "clean -ffdx" not in steps[-1].get("run", ""):
+    raise SystemExit("check-tests.yml: the last step does not always clean the workspace")
+on = on_map(gate, "check-tests-required.yml")
+if on["pull_request"] != {"types": ["opened", "synchronize", "reopened", "labeled", "unlabeled"]}:
+    raise SystemExit(f"check-tests-required.yml: pull_request types {on['pull_request']!r}")
+if on["workflow_run"] != {"workflows": ["tests"], "types": ["completed"]}:
+    raise SystemExit(f"check-tests-required.yml: workflow_run {on['workflow_run']!r}")
+req = gate["jobs"]["tests-required"]
+if req.get("name") != "tests-required" or req.get("runs-on") != "ubuntu-latest":
+    raise SystemExit("check-tests-required.yml: the gate job is tests-required on ubuntu-latest")
+if req.get("permissions") != {"actions": "read", "checks": "read", "contents": "read"}:
+    raise SystemExit("check-tests-required.yml: the gate reads only")
+body = yaml.dump(gate)
+if "actions/checkout" in body or "secrets." in body or "check_name=tests" not in body:
+    raise SystemExit("check-tests-required.yml: the gate checks out code, names a secret, or does not read the tests check")
+print(f"workflows: {len(files)} dispatch-only, called, or the pull request tests and their gate")
 PY
 echo ok
