@@ -127,11 +127,12 @@ for bad_case in "SMARTROOM_FIRMWARE_REPO=$t/fw SMARTROOM_FIRMWARE_COMMIT=no-such
   fi
 done
 
-# A firmware commit with room packages: build-packages also builds every
-# recipe under its packages/ (from the commit, not the working tree) and
+# A firmware commit with room packages and smartroom-release: build-packages
+# builds every recipe under its packages/ (from the commit, not the working
+# tree), skips the legacy pkgs smartroom-release copy so it builds once, and
 # passes the machine types under machines/.
 gitc -C "$t/fw" checkout -q -b rooms "$feature_commit"
-for r in smartroom-room smartroom-machine; do
+for r in smartroom-room smartroom-machine smartroom-release; do
   mkdir -p "$t/fw/packages/$r"; printf 'pkgname=%s\n' "$r" >"$t/fw/packages/$r/PKGBUILD"
 done
 printf '#!/bin/bash\n' >"$t/fw/packages/room-files"
@@ -145,14 +146,14 @@ mkdir -p "$t/fw/packages/uncommitted"; printf 'pkgname=uncommitted\n' >"$t/fw/pa
 run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_BUILD_ARCH=aarch64
 built=$(cut -d' ' -f1 "$t/makepkg.log" 2>/dev/null | sort | xargs)
 if [[ $built == "omarchy-mac-boot smartroom-boot-os smartroom-machine smartroom-omarchy-helpers smartroom-release smartroom-room" ]] &&
+  (( $(grep -c '^smartroom-release ' "$t/makepkg.log") == 1 )) &&
   ! grep -vqF -- " repo=file://$t/fw commit=$rooms_commit date=20261207.120000 " "$t/makepkg.log"; then
-  ok "a firmware commit with packages/ builds its recipes at that commit"
+  ok "a firmware commit with packages/ builds its recipes (including smartroom-release once) at that commit"
 else
-  bad "a firmware commit with packages/ builds its recipes at that commit (built: $built)"
+  bad "a firmware commit with packages/ builds its recipes (including smartroom-release once) at that commit (built: $built)"
   sed 's/^/# /' "$t/stdout" "$t/makepkg.log" 2>/dev/null || true
 fi
-if [[ $(cat "$t/types.log" 2>/dev/null) == "smartroom-room types=mac14-13 mac14-14"$'\n'"smartroom-machine types=mac14-13 mac14-14" ||
-      $(cat "$t/types.log" 2>/dev/null) == "smartroom-machine types=mac14-13 mac14-14"$'\n'"smartroom-room types=mac14-13 mac14-14" ]]; then
+if [[ $(sort "$t/types.log" 2>/dev/null | xargs) == "smartroom-machine types=mac14-13 mac14-14 smartroom-release types=mac14-13 mac14-14 smartroom-room types=mac14-13 mac14-14" ]]; then
   ok "the firmware recipes get the machine types of the build's architecture"
 else
   bad "the firmware recipes get the machine types of the build's architecture"; sed 's/^/# /' "$t/types.log" 2>/dev/null || true
@@ -160,12 +161,32 @@ fi
 # The room recipes depend on room programs (grim) that the build host need not
 # have, and the runner cannot sudo pacman: they build with --nodeps, never
 # --syncdeps (dev release run 48063752274 failed on exactly that).
-if (( $(grep -c ' args=.*--nodeps' "$t/args.log" 2>/dev/null) == 2 )) && ! grep -q -- '--syncdeps' "$t/args.log"; then
+if (( $(grep -c ' args=.*--nodeps' "$t/args.log" 2>/dev/null) == 3 )) && ! grep -q -- '--syncdeps' "$t/args.log"; then
   ok "the firmware recipes build with --nodeps, not --syncdeps"
 else
   bad "the firmware recipes build with --nodeps, not --syncdeps"; sed 's/^/# /' "$t/args.log" 2>/dev/null || true
 fi
 rm -rf "$t/fw/packages/uncommitted"
+
+# When omarchy-mac-pkgs no longer carries smartroom-release: current firmware
+# commits still build it from firmware, while an older firmware commit without
+# packages/smartroom-release fails explicitly.
+gitc -C "$t/pkgs" rm -rq smartroom/pkgbuilds/smartroom-release
+gitc -C "$t/pkgs" commit -q -m "drop smartroom-release from pkgs"
+if run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_BUILD_ARCH=aarch64 &&
+  (( $(grep -c '^smartroom-release ' "$t/makepkg.log") == 1 )); then
+  ok "current firmware builds smartroom-release when omarchy-mac-pkgs has no copy"
+else
+  bad "current firmware builds smartroom-release when omarchy-mac-pkgs has no copy"
+  sed 's/^/# /' "$t/stdout" "$t/makepkg.log" 2>/dev/null || true
+fi
+if ! run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_FIRMWARE_COMMIT="$base_commit" &&
+  grep -q 'smartroom-release recipe missing' "$t/stdout"; then
+  ok "an older firmware commit fails clearly when smartroom-release is in neither repo"
+else
+  bad "an older firmware commit fails clearly when smartroom-release is in neither repo"
+  sed 's/^/# /' "$t/stdout" 2>/dev/null || true
+fi
 
 # Without a firmware setting it clones the GitHub repository (not run offline).
 grep -qF 'SMARTROOM_FIRMWARE_REPO:-https://github.com/smartroomtesting/smartroomcontrollerfirmware.git' "$here/../build-packages" &&

@@ -54,7 +54,17 @@ fw_date=$(TZ=UTC0 git -C "$fw_git" show -s --format=%cd --date=format-local:%Y%m
 [[ $fw_commit =~ ^[0-9a-f]{40}$ && $fw_date =~ ^[0-9]{8}\.[0-9]{6}$ ]] ||
   { echo "cannot resolve the firmware commit ($fw_repo $fw_ref)" >&2; exit 1; }
 mkdir -p "$out/repo"
-packages=(smartroom-omarchy-helpers omarchy-mac-boot smartroom-boot-os smartroom-release)
+packages=(smartroom-omarchy-helpers omarchy-mac-boot smartroom-boot-os)
+# smartroom-release moved into smartroomcontrollerfirmware/packages/; keep the
+# omarchy-mac-pkgs fallback only for older firmware commits that predate it.
+if ! git -C "$fw_git" cat-file -e "$fw_commit:packages/smartroom-release/PKGBUILD" 2>/dev/null; then
+  if [[ -d $src/pkgs/smartroom/pkgbuilds/smartroom-release ]]; then
+    packages+=(smartroom-release)
+  else
+    echo "smartroom-release recipe missing from firmware ($fw_commit) and omarchy-mac-pkgs ($commit)" >&2
+    exit 1
+  fi
+fi
 # The edge branch also builds aura, linux-aurora and (when the pkgs branch has
 # its recipe) mesa-aurora into this repo. They are long compiles.
 # SMARTROOM_EDGE_BOOT_PACKAGES, a directory of already-built .pkg.tar.zst
@@ -134,11 +144,12 @@ if git -C "$fw_git" cat-file -e "$fw_commit:packages" 2>/dev/null; then
         echo "$type"
       fi
     done | xargs)
-  # --nodeps: the room packages are files for a room, not programs this host
-  # runs, so their depends (grim and the like) belong in the release, not on the
-  # build host, and the runner cannot sudo pacman to fetch them anyway. Their only
-  # makedepends is git, which this script already needs. The Mini job builds the
-  # same recipes with --nodeps too (firmware bin/smartroom-mini-room-packages).
+  # --nodeps: the firmware recipes (smartroom-room, smartroom-machine-*, and
+  # smartroom-release) depend on room runtime packages (grim, btrfs-progs, etc.)
+  # that the build host need not install, and the runner cannot sudo pacman to
+  # fetch them anyway. Their build/check tools (git, python, tar, sudo) are
+  # already on the runner. The Mini job builds smartroom-machine with --nodeps
+  # too (firmware bin/smartroom-mini-room-packages).
   for recipe in "$src"/fw-recipes/packages/*/PKGBUILD; do
     (cd "${recipe%/PKGBUILD}" && SMARTROOM_FIRMWARE_REPO=$fw_repo_url SMARTROOM_FIRMWARE_COMMIT=$fw_commit \
       SMARTROOM_FIRMWARE_DATE=$fw_date SMARTROOM_MACHINE_TYPES=$machine_types \
@@ -161,6 +172,7 @@ if [[ -d $src/pkgs/smartroom/pkgbuilds/v4l2loopback-aurora ]]; then
     [[ -f $kdir/version ]] || { echo "${headers[0]##*/} has no build tree" >&2; exit 1; }
     cp -a "$src/pkgs/smartroom/pkgbuilds/v4l2loopback-aurora" "$src/v4l2loopback-aurora"
     (cd "$src/v4l2loopback-aurora" && AURORA_KERNEL_BUILD_DIR=$kdir \
+      LINUX_AURORA_PKGBUILD="$src/pkgs/smartroom/pkgbuilds/linux-aurora/PKGBUILD" \
       PKGDEST="$out/repo" makepkg --nodeps --force --cleanbuild --noconfirm --sign --key "$key")
   fi
   "$here/network-camera-check" repo "$out/repo" ||

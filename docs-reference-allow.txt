@@ -5,7 +5,7 @@
 #           a fourth field limits it to the docs whose path matches
 #   lineref a line that is not a source line reference
 ref	^smartroom/(edge|main|edge-kernel-3)$	a git branch name, not a path
-ref	^smartroom/pkgbuilds/(smartroom-release|mesa-aurora|v4l2loopback-aurora)$	omarchy-mac-pkgs' recipes, named as pkgs'	^CARRY\.md$
+ref	^smartroom/pkgbuilds/(mesa-aurora|v4l2loopback-aurora)$	omarchy-mac-pkgs' recipes, named as pkgs'	^CARRY\.md$
 ref	^smartroom/room/owner-allow$	the retired owner-allow list; the line says it is gone	^CARRY\.md$
 ref	^Engine/artifacts$	where the generated engine archive is kept; git ignores Engine/artifacts/*.tar.gz
 ref	^column-map\.md$	a note of the upstream mt7932 extraction bundle that was not included	^Engine/overlay/ORIGINS-mt7932-policy\.md$

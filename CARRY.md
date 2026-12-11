@@ -165,7 +165,7 @@ list and the room's own files.
 ### Studio updates (smartroom-release)
 
 The image ships `smartroom-release`, whose code lives in smartroomtesting/smartroomcontrollerfirmware
-and whose recipe is smartroomtesting/omarchy-mac-pkgs `smartroom/pkgbuilds/smartroom-release`.
+and whose recipe is smartroomtesting/smartroomcontrollerfirmware `packages/smartroom-release`.
 `build-packages` pins the firmware commit it is built from like the pkgs commit:
 `SMARTROOM_FIRMWARE_REPO` (a git URL, default the GitHub repository, or a local checkout
 directory, handed to makepkg as a `file://` URL) and `SMARTROOM_FIRMWARE_COMMIT` (default
