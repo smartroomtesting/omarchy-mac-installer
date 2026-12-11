@@ -15,7 +15,7 @@ not stable. The channel's published edge database (2026-11-18) is still kernel
 draft pin omarchy-pkgs#3025 (`1102a177`, branch `pin/edgeB2`). This image
 therefore installs `aura` and `linux-aurora` from the signed SmartRoom repo,
 in place of the channel's `m1n1-aurora` and `linux-aurora`. The kernel
-package is ludagoo/linux `smartroom/edge-kernel-3` (7.3.0 plus the t6021
+package is smartroomtesting/linux `smartroom/edge-kernel-3` (7.3.0 plus the t6021
 encoder stack, the J475c SMC sensor tree, the apple-ave usage counter, and
 the J475c `dcpext2`/`dcpext3` three-display device-tree wiring;
 the commit is `_commit` in the pkgs recipe), not omacom/linux-aurora
