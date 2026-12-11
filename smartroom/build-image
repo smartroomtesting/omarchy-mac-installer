@@ -106,7 +106,7 @@ cp "$packages/key.asc" "$packages/key.fpr" "$dir/"
 cp "$here/room/packages" "$here/room/apple-drop" "$dir/"
 mkdir -p "$dir/setup/firmware"
 install -m 0755 "$here/room/setup-run" "$dir/setup/run"
-cp "$here/room/overlay-exclude" "$here/room/smartroom-wired.nmconnection" "$dir/setup/"
+cp "$here/room/smartroom-wired.nmconnection" "$dir/setup/"
 cp "$keys" "$dir/setup/authorized_keys"
 if ! $dev; then
   printf 'version=%s\nurl=%s/%s\nchannel=%s\n' "$release_version" "$release_base" "$release_version" "$release_channel" >"$dir/release"
@@ -125,6 +125,13 @@ fi
 git clone -q "$firmware_repo" "$dir/fw"
 git -C "$dir/fw" checkout -q "$firmware"
 firmware=$(git -C "$dir/fw" rev-parse HEAD)
+# Canonical overlay-exclude lives in firmware packages/overlay-exclude; fall back
+# to room/overlay-exclude only for older firmware commits that predate it.
+if [[ -f $dir/fw/packages/overlay-exclude ]]; then
+  cp "$dir/fw/packages/overlay-exclude" "$dir/setup/overlay-exclude"
+else
+  cp "$here/room/overlay-exclude" "$dir/setup/overlay-exclude"
+fi
 git -C "$dir/fw" archive HEAD bin configs overlay \
   builder/packages-target.aarch64 builder/image/rootfs | tar -x -C "$dir/setup/firmware"
 printf '%s\n' "$firmware" >"$dir/setup/firmware/COMMIT"

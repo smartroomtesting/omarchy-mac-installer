@@ -8,7 +8,8 @@ fail() { echo "not ok - $*" >&2; exit 1; }
 
 grep -qx 'smartroom-release[[:space:]].*' "$here/room/packages" || grep -qx 'smartroom-release' "$here/room/packages" \
   || fail "room/packages must install smartroom-release"
-grep -q 'packages=(.*smartroom-release' "$here/build-packages" || fail "build-packages must build smartroom-release"
+grep -q 'packages/smartroom-release/PKGBUILD' "$here/build-packages" && grep -q 'fw-recipes/packages/\*/PKGBUILD' "$here/build-packages" \
+  || fail "build-packages must build smartroom-release from firmware packages/ (with pkgs fallback)"
 grep -q 'release-key.asc' "$here/build-image" || fail "build-image must hand the release key to the room setup"
 grep -q 'release-key-dev.asc' "$here/build-image" || fail "build-image must hand the optional dev release key to the room setup"
 grep -q 'release-keyring.gpg' "$here/room/setup-run" || fail "setup-run must install the release keyring"
@@ -29,8 +30,10 @@ done
 
 # overlay-exclude, applied the way setup-run applies it.
 excluded() {
-  local pattern verdict=1
-  while read -r pattern; do
+  local line pattern verdict=1
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    read -r pattern _ <<<"$line" || continue
     [[ -n $pattern && $pattern != \#* ]] || continue
     if [[ $pattern == '!'* ]]; then
       # shellcheck disable=SC2053

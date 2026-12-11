@@ -22,8 +22,10 @@ fw=$here/firmware
 # path decides. A line starting with ! puts a path back (it is ours on the
 # Studio too), like .gitignore.
 excluded() {
-  local pattern verdict=1
-  while read -r pattern; do
+  local line pattern verdict=1
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    read -r pattern _ <<<"$line" || continue
     [[ -n $pattern && $pattern != \#* ]] || continue
     if [[ $pattern == '!'* ]]; then
       # shellcheck disable=SC2053
