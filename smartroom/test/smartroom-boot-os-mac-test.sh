@@ -79,7 +79,7 @@ if sys.argv[1:] != ["alt-boot-volume"] or not s["next"]: sys.exit(1)
 g = next(v["group"] for v in s["volumes"] if v["id"] == s["next"] or s["next"] == v["id"] + "s1")
 print("alt-boot-volume\tEF57347C-0000-AA11-AA11-00306543ECAC:00000000-0000-0000-0000-000000000000:" + g)
 PY
-printf '#!/bin/bash\necho Darwin\n' >"$mock/uname"
+printf '#!/bin/bash\ncase ${1:-} in -m) echo arm64 ;; *) echo Darwin ;; esac\n' >"$mock/uname"
 printf '#!/bin/bash\necho 0\n' >"$mock/id"
 printf '#!/bin/bash\n[[ $1 == -f ]] && exec /usr/bin/stat -c "%%u %%a" "$3"; exec /usr/bin/stat "$@"\n' >"$mock/stat"
 printf '#!/bin/bash\necho "$*" >>%q\n' "$t/shutdown.log" >"$mock/shutdown"
@@ -127,6 +127,10 @@ python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); s["volumes"]=[v for
 printf 'pw one\n' | "$t/sbo" firmware --owner owner1 >"$t/out" 2>&1 && fail "switched to a missing firmware volume"
 grep -q "no SmartRoom Firmware volume" "$t/out" || fail "wrong refusal: $(cat "$t/out")"
 echo "ok - refuses when there is no firmware volume"
+printf '#!/bin/bash\ncase ${1:-} in -m) echo x86_64 ;; *) echo Darwin ;; esac\n' >"$mock/uname"
+"$t/sbo" status >"$t/out" 2>&1 && fail "x86_64 accepted by Apple Silicon smartroom-boot-os"
+grep -q "smartroomcontrollerfirmware" "$t/out" || fail "wrong x86_64 refusal: $(cat "$t/out")"
+echo "ok - refuses x86_64 (points to smartroomcontrollerfirmware)"
 for w in python3 python git clang xcrun strings jq perl; do
   ! grep -v '^ *#' "$here/../mac/smartroom-boot-os" | grep -Eq "(^|[;&|( ])$w( |$)" || fail "the script calls $w"
 done
