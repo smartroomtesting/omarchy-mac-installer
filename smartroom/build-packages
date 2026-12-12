@@ -65,36 +65,38 @@ if ! git -C "$fw_git" cat-file -e "$fw_commit:packages/smartroom-release/PKGBUIL
     exit 1
   fi
 fi
-# The edge branch also builds aura, linux-aurora and (when the pkgs branch has
-# its recipe) mesa-aurora into this repo. They are long compiles.
-# SMARTROOM_EDGE_BOOT_PACKAGES, a directory of already-built .pkg.tar.zst
-# files, is copied in instead of compiling them again.
+# The edge branch also builds aura and linux-aurora into this repo. They are
+# long compiles. SMARTROOM_EDGE_BOOT_PACKAGES, a directory of already-built
+# .pkg.tar.zst files, is copied in instead of compiling them again.
 if [[ -d $src/pkgs/smartroom/pkgbuilds/aura ]]; then
   if [[ -n ${SMARTROOM_EDGE_BOOT_PACKAGES:-} ]]; then
     # A host's makepkg.conf may compress with xz unless the build overrides it.
-    # Accept either archive. Signatures use the same suffix plus .sig.
+    # Copy only our carried boot packages (aura, linux-aurora, v4l2loopback-aurora)
+    # so stale archives left in SMARTROOM_EDGE_BOOT_PACKAGES (e.g. retired
+    # mesa-aurora/vulkan-aurora) never shadow upstream channel packages.
     shopt -s nullglob
-    boot_archives=("$SMARTROOM_EDGE_BOOT_PACKAGES"/*.pkg.tar.zst "$SMARTROOM_EDGE_BOOT_PACKAGES"/*.pkg.tar.xz)
-    boot_sigs=("$SMARTROOM_EDGE_BOOT_PACKAGES"/*.pkg.tar.zst.sig "$SMARTROOM_EDGE_BOOT_PACKAGES"/*.pkg.tar.xz.sig)
-    (( ${#boot_archives[@]} && ${#boot_sigs[@]} )) || { echo "SMARTROOM_EDGE_BOOT_PACKAGES has no packages" >&2; exit 1; }
+    boot_archives=(
+      "$SMARTROOM_EDGE_BOOT_PACKAGES"/aura-*.pkg.tar.zst
+      "$SMARTROOM_EDGE_BOOT_PACKAGES"/aura-*.pkg.tar.xz
+      "$SMARTROOM_EDGE_BOOT_PACKAGES"/linux-aurora-*.pkg.tar.zst
+      "$SMARTROOM_EDGE_BOOT_PACKAGES"/linux-aurora-*.pkg.tar.xz
+      "$SMARTROOM_EDGE_BOOT_PACKAGES"/v4l2loopback-aurora-*.pkg.tar.zst
+      "$SMARTROOM_EDGE_BOOT_PACKAGES"/v4l2loopback-aurora-*.pkg.tar.xz
+    )
+    boot_sigs=()
+    for a in "${boot_archives[@]}"; do
+      [[ -f $a.sig ]] || { echo "SMARTROOM_EDGE_BOOT_PACKAGES missing signature for ${a##*/}" >&2; exit 1; }
+      boot_sigs+=("$a.sig")
+    done
+    (( ${#boot_archives[@]} )) || { echo "SMARTROOM_EDGE_BOOT_PACKAGES has no carried boot packages" >&2; exit 1; }
     cp -a "${boot_archives[@]}" "${boot_sigs[@]}" "$out/repo/"
     found_aura=("${out}/repo"/aura-*.pkg.tar.zst "${out}/repo"/aura-*.pkg.tar.xz)
     found_kernel=("${out}/repo"/linux-aurora-*.pkg.tar.zst "${out}/repo"/linux-aurora-*.pkg.tar.xz)
     shopt -u nullglob
     (( ${#found_aura[@]} && ${#found_kernel[@]} )) ||
       { echo "SMARTROOM_EDGE_BOOT_PACKAGES has no aura and linux-aurora packages" >&2; exit 1; }
-    # The edge Mesa that opens the 7.3 kernel's "aurora" GPU driver.
-    if [[ -d $src/pkgs/smartroom/pkgbuilds/mesa-aurora ]]; then
-      shopt -s nullglob
-      found_mesa=("${out}/repo"/mesa-aurora-[0-9]*.pkg.tar.zst "${out}/repo"/mesa-aurora-[0-9]*.pkg.tar.xz)
-      found_vulkan=("${out}/repo"/vulkan-aurora-[0-9]*.pkg.tar.zst "${out}/repo"/vulkan-aurora-[0-9]*.pkg.tar.xz)
-      shopt -u nullglob
-      (( ${#found_mesa[@]} && ${#found_vulkan[@]} )) ||
-        { echo "SMARTROOM_EDGE_BOOT_PACKAGES has no mesa-aurora and vulkan-aurora packages" >&2; exit 1; }
-    fi
   else
     packages+=(aura linux-aurora)
-    [[ ! -d $src/pkgs/smartroom/pkgbuilds/mesa-aurora ]] || packages+=(mesa-aurora)
   fi
 fi
 # git_diagnostics DIR: when makepkg fails, print what git sees in the package's

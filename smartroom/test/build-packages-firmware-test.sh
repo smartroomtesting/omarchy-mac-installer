@@ -188,6 +188,35 @@ else
   sed 's/^/# /' "$t/stdout" 2>/dev/null || true
 fi
 
+# SMARTROOM_EDGE_BOOT_PACKAGES copies only our carried boot packages (aura,
+# linux-aurora, v4l2loopback-aurora) and ignores stale mesa-aurora/vulkan-aurora
+# archives so retired carries never shadow Omarchy's edge channel.
+mkdir -p "$t/pkgs/smartroom/pkgbuilds/aura" "$t/edge-boot"
+: >"$t/pkgs/smartroom/pkgbuilds/aura/PKGBUILD"
+gitc -C "$t/pkgs" add smartroom/pkgbuilds/aura/PKGBUILD
+gitc -C "$t/pkgs" commit -q -m "add aura marker for prebuilt boot test"
+for f in aura-1-1-aarch64.pkg.tar.zst linux-aurora-1-1-aarch64.pkg.tar.zst \
+         linux-aurora-headers-1-1-aarch64.pkg.tar.zst v4l2loopback-aurora-1-1-aarch64.pkg.tar.xz \
+         mesa-aurora-1-1-aarch64.pkg.tar.zst vulkan-aurora-1-1-aarch64.pkg.tar.zst; do
+  : >"$t/edge-boot/$f"
+  : >"$t/edge-boot/$f.sig"
+done
+cat >"$t/tree/smartroom/network-camera-check" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$t/tree/smartroom/network-camera-check"
+if run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_BUILD_ARCH=aarch64 SMARTROOM_EDGE_BOOT_PACKAGES="$t/edge-boot" &&
+  [[ -f $t/out/repo/aura-1-1-aarch64.pkg.tar.zst && -f $t/out/repo/linux-aurora-1-1-aarch64.pkg.tar.zst &&
+     -f $t/out/repo/v4l2loopback-aurora-1-1-aarch64.pkg.tar.xz &&
+     ! -e $t/out/repo/mesa-aurora-1-1-aarch64.pkg.tar.zst && ! -e $t/out/repo/vulkan-aurora-1-1-aarch64.pkg.tar.zst ]]; then
+  ok "SMARTROOM_EDGE_BOOT_PACKAGES copies only carried boot packages and ignores stale mesa/vulkan"
+else
+  bad "SMARTROOM_EDGE_BOOT_PACKAGES copies only carried boot packages and ignores stale mesa/vulkan"
+  ls -la "$t/out/repo" 2>/dev/null || true
+  sed 's/^/# /' "$t/stdout" 2>/dev/null || true
+fi
+
 # Without a firmware setting it clones the GitHub repository (not run offline).
 grep -qF 'SMARTROOM_FIRMWARE_REPO:-https://github.com/smartroomtesting/smartroomcontrollerfirmware.git' "$here/../build-packages" &&
   ok "the default firmware repository is the GitHub one" || bad "the default firmware repository is the GitHub one"

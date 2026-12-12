@@ -235,12 +235,10 @@ firmware repository's release workflows (`build-packages`, `build-image`,
 zero-touch fixes (Limine checksums on, or `panic=10` missing). Cold-boot
 checks: `smartroom/docs/cold-boot-checks.md`.
 
-`mesa-aurora` and `vulkan-aurora` (pkgs `smartroom/pkgbuilds/mesa-aurora`,
-recipe `23791c1`) are carried because the channel's Mesa opens only `asahi`,
-not the kernel's `aurora` GPU driver. The process is in the pkgs `CARRY.md`
-(what it is, why, how to rebuild); `desk-check` fails on an image whose Mesa
-does not open `aurora`. Drop it when Omarchy's edge channel publishes a Mesa
-that does.
+`mesa-aurora` and `vulkan-aurora` come directly from Omarchy's edge channel
+(`1:26.3.0_devel.20261208` and newer, which open both the kernel's `aurora`
+GPU driver and `asahi`); `desk-check` still fails on an image whose Mesa does
+not open `aurora`.
 
 `v4l2loopback-aurora` (pkgs `smartroom/pkgbuilds/v4l2loopback-aurora`) is the
 room's network camera: one loopback device, `/dev/video30` "Network camera",

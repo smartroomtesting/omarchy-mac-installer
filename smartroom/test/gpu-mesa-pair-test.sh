@@ -1,6 +1,6 @@
 #!/bin/bash
 # The GPU driver / Mesa pairing desk-check, offline: a Mesa that names the
-# kernel's "aurora" driver passes, the published edge Mesa (only "asahi") does
+# kernel's "aurora" driver passes, an asahi-only Mesa does
 # not, and the 7.2 kernel's "asahi" driver still passes with either.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
