@@ -31,7 +31,7 @@ pkgs_repo=${SMARTROOM_PKGS_REPO:-https://github.com/smartroomtesting/omarchy-mac
 git clone -q "$pkgs_repo" "$src/pkgs"
 git -C "$src/pkgs" checkout -q "${commit:-origin/smartroom/edge}"
 commit=$(git -C "$src/pkgs" rev-parse HEAD)
-date=$(TZ=UTC0 git -C "$src/pkgs" show -s --format=%cd --date=format-local:%Y%m%d HEAD)
+date=$(TZ=UTC0 git -C "$src/pkgs" show -s --format=%cd --date=format-local:%Y%m%d.%H%M%S HEAD)
 fw_repo=${SMARTROOM_FIRMWARE_REPO:-https://github.com/smartroomtesting/smartroomcontrollerfirmware.git}
 if [[ -d $fw_repo ]]; then
   # makepkg clones git+file:// URLs; give it the repository's top, not a subdirectory.

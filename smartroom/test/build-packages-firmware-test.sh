@@ -83,7 +83,7 @@ run() {
 # expect NAME REPO COMMIT DATE: every makepkg got them and SOURCE names the commit.
 expect() {
   local name=$1 repo=$2 commit=$3 date=$4 want
-  want="repo=$repo commit=$commit date=$date pkgs=$pkgs_commit pkgsdate=20261110"
+  want="repo=$repo commit=$commit date=$date pkgs=$pkgs_commit pkgsdate=20261110.120000"
   if [[ -f $t/makepkg.log ]] && (( $(wc -l <"$t/makepkg.log") == 4 )) &&
     ! grep -vqF -- " $want" "$t/makepkg.log" && grep -q '^smartroom-release ' "$t/makepkg.log"; then
     ok "$name: makepkg gets the firmware repo, commit and date"
