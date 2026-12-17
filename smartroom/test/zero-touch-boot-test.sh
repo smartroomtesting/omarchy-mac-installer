@@ -146,6 +146,9 @@ leaf() {
 }
 PATH="$stub:$PATH" TEST_CALLS="$calls" OMARCHY_GRUB_DEFAULT="$etc/grub" \
   OMARCHY_GRUB_CONSOLE_PENDING="$test_tmp/no-such-pending" \
+  OMARCHY_GRUB_PROBE=omarchy-test-absent-grub-probe \
+  OMARCHY_MAC_HEADLESS_MARKER="$test_tmp/not-headless" \
+  OMARCHY_DEVICE_TREE_COMPATIBLE="$test_tmp/no-compatible" \
   bash -c 'source "$1"' _ "$boot/setup/grub-console.sh" || fail "grub-console.sh failed"
 grep -Eq '^GRUB_CMDLINE_LINUX_DEFAULT="(.*[[:space:]])?panic=10([[:space:]].*)?"$' "$etc/grub" ||
   fail "grub-console.sh rewrote away panic=10 ($(cat "$etc/grub"))"
