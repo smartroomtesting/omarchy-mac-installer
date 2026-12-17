@@ -1320,6 +1320,32 @@ PY
 ) || fail "the edge image does not enroll an aura first stage for j475cap only"
 pass "an aura package in the SmartRoom repo stages aura stage 1 and qualifies only j475cap on 13.5"
 
+# When upstream edge supplies aura as the channel set's Stage 2 boot loader
+# (and the SmartRoom repo carries only linux-aurora), SmartRoom still stages
+# aura's raw Stage 1 into esp/aurora/stage1.bin and rejects an m1n1 fixture.
+(
+  profile=smartroom
+  work=$scratch/aura-channel-work
+  target=$scratch/aura-channel-target
+  candidates=$scratch/aura-channel-candidates
+  mkdir -p "$work" "$target/usr/share/aura/stage1" "$target/boot/efi/m1n1" "$candidates"
+  printf 'linux-aurora\n' >"$work/smartroom-names"
+  printf '%s\n' '{"boot_loader":{"stage1":"m1n1-aurora","stage2":"aura"},"packages":[]}' \
+    >"$candidates/import.json"
+  python3 "$here/builder/aura_stage1.py" --write-fixture "$target/usr/share/aura/stage1/aura-raw.bin"
+  printf 'assembled stage 2 with aura-try inside\n' >"$target/boot/efi/m1n1/boot.bin"
+  stage_board_boot_payloads
+  [[ $AURA_FIRST_STAGE == 1 ]] || exit 1
+  cmp "$target/usr/share/aura/stage1/aura-raw.bin" "$target/boot/efi/aurora/stage1.bin" || exit 1
+  cmp "$target/usr/share/aura/stage1/aura-raw.bin" "$target/boot/efi/aurora/stage1-j700.bin" || exit 1
+  cmp "$target/boot/efi/m1n1/boot.bin" "$target/boot/efi/m1n1/boot-j700.bin" || exit 1
+  python3 "$here/builder/aura_stage1.py" --write-m1n1-fixture "$target/usr/share/aura/stage1/aura-raw.bin"
+  if (fail() { builder_fail "$@"; }; stage_board_boot_payloads) >/dev/null 2>&1; then
+    exit 1
+  fi
+) || fail "channel-set aura does not stage aura stage 1 for SmartRoom or accepts an m1n1 fixture"
+pass "channel-set aura (boot_loader.stage2=aura) stages aura stage 1 for SmartRoom and refuses m1n1"
+
 # SmartRoom does not install omarchy-settings. The edge pacman template is in
 # that package, which the build already accepted, and has to become pacman.conf.
 (

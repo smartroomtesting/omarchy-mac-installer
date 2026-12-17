@@ -430,8 +430,9 @@ apple_names=()
 lane=""
 test_image_pin=""
 profile=release
-# Set by stage_board_boot_payloads when the SmartRoom repo's aura package
-# supplied the raw first stage. write_installer_data reads it.
+# Set by stage_board_boot_payloads when aura (from the SmartRoom repo or the
+# channel set's Stage 2 boot loader) supplied the raw first stage.
+# write_installer_data reads it.
 AURA_FIRST_STAGE=0
 lab_access_dir=/lab-access
 smartroom_dir=/smartroom
@@ -1858,7 +1859,8 @@ stage_recovery_app() {
 # from it (edge, rc and stable: aura installs Stage 2, m1n1-aurora supplies the
 # Neo's raw Stage 1), that source's, read from its frozen archive, since it
 # conflicts with the installed loader.
-# When the SmartRoom repo ships aura, the raw first stage is aura's, copied
+# When a SmartRoom image installs aura (either from the SmartRoom repo or as
+# the channel set's Stage 2 boot loader), the raw first stage is aura's, copied
 # to esp/aurora/stage1.bin as well. The pinned Engine enrolls that file only
 # for a board the installer_data contract names (write_installer_data). The
 # published m1n1-aurora package also fills usr/share/aura/stage1/aura-raw.bin
@@ -1867,7 +1869,10 @@ stage_board_boot_payloads() {
   local source path archive stage1
   local stage2="$target/boot/efi/m1n1/boot.bin"
   AURA_FIRST_STAGE=0
-  if [[ $profile == smartroom && -f $work/smartroom-names ]] && grep -Fxq aura "$work/smartroom-names"; then
+  if [[ $profile == smartroom ]] && {
+    { [[ -f $work/smartroom-names ]] && grep -Fxq aura "$work/smartroom-names"; } ||
+    [[ $(boot_loader stage2) == aura ]]
+  }; then
     stage1=$target/usr/share/aura/stage1/aura-raw.bin
     [[ -s $stage1 && ! -L $stage1 && -s $stage2 && ! -L $stage2 ]] ||
       fail "the edge image lacks aura Stage 1 (usr/share/aura/stage1/aura-raw.bin) or Stage 2"
