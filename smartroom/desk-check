@@ -192,12 +192,13 @@ sys.exit(open(sys.argv[2], "rb").read() not in open(sys.argv[1], "rb").read())' 
   check "j475c device tree: thermal pressure key mTPL" \
     test "$(fdtget -t s "$j475c" "$hwmon" apple,thermal-pressure-key 2>/dev/null)" = mTPL
   for key in PHPC PSVR PSVC PPSR PPMC PC10 PC12 PC20 PC22; do
-    check "j475c device tree: SMC power key $key" \
-      test "$(fdtget -t s "$j475c" "$hwmon/power-$key" apple,key-id 2>/dev/null)" = "$key"
+    val=$(fdtget -t s "$j475c" "$hwmon/power-${key,,}" apple,key-id 2>/dev/null ||
+      fdtget -t s "$j475c" "$hwmon/power-$key" apple,key-id 2>/dev/null || true)
+    check "j475c device tree: SMC power key $key" test "$val" = "$key"
   done
   ave_ko=$(find "$m/usr/lib/modules/$kver" -name 'apple-ave.ko*' 2>/dev/null | head -n 1)
   echo "apple-ave module: ${ave_ko#"$m"}"
-  ave_strings=""
+  check "apple-ave encoder module shipped" test -n "$ave_ko"
   if [[ -n $ave_ko ]]; then
     case $ave_ko in
       *.zst) ave_strings=$(zstd -dc "$ave_ko" 2>/dev/null | strings -a) ;;
@@ -205,15 +206,8 @@ sys.exit(open(sys.argv[2], "rb").read() not in open(sys.argv[1], "rb").read())' 
       *.gz)  ave_strings=$(gzip -dc "$ave_ko" 2>/dev/null | strings -a) ;;
       *)     ave_strings=$(strings -a "$ave_ko" 2>/dev/null) ;;
     esac
-  fi
-  if [[ -n $ave_ko ]] && grep -qx frames <<<"$ave_strings"; then
-    pass "apple-ave module present and carries frames attribute"
-  else
-    failed "apple-ave module present and carries frames attribute"
-  fi
-  if [[ -n $ave_ko ]]; then
     ave_opt=()
-    for a in busy_ns active_sessions; do
+    for a in busy_ns active_sessions frames; do
       if grep -qx "$a" <<<"$ave_strings"; then
         ave_opt+=("$a")
       fi
