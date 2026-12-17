@@ -115,6 +115,7 @@ class Triggers(unittest.TestCase):
         "mac-upload.yml": {"workflow_call", "workflow_dispatch"},
         "mac-catalog.yml": {"workflow_call", "workflow_dispatch"},
         "edge-dispatch.yml": {"workflow_dispatch"},
+        "release-dispatch.yml": {"workflow_dispatch"},
         "mac-mirror.yml": {"workflow_dispatch"},
         "mac-pipeline-pins.yml": {"workflow_dispatch"},
     }
@@ -147,8 +148,8 @@ class Ordering(unittest.TestCase):
         self.assertEqual(list(self.jobs), ["plan", "build", "acceptance", "catalog-inputs", "upload", "catalog"])
         self.assertEqual(field(self.jobs["build"], "needs"), "plan")
         self.assertEqual(field(self.jobs["acceptance"], "needs"), "build")
-        self.assertEqual(field(self.jobs["upload"], "needs"), "[build, acceptance, catalog-inputs]")
-        self.assertEqual(field(self.jobs["catalog-inputs"], "needs"), "acceptance")
+        self.assertEqual(field(self.jobs["upload"], "needs"), "[plan, build, acceptance, catalog-inputs]")
+        self.assertEqual(field(self.jobs["catalog-inputs"], "needs"), "[plan, acceptance]")
         self.assertEqual(field(self.jobs["catalog"], "needs"), "[plan, build, acceptance, upload, catalog-inputs]")
         for job, workflow in (("build", "mac-image"), ("acceptance", "mac-acceptance"), ("upload", "mac-upload"),
                               ("catalog", "mac-catalog")):
@@ -181,11 +182,11 @@ class Ordering(unittest.TestCase):
         for line in ("image: ${{ needs.build.outputs.name }}", "payload: ${{ needs.upload.outputs.payload }}",
                      "installer-data: ${{ needs.upload.outputs.installer-data }}",
                      "evidence: ${{ needs.upload.outputs.evidence }}", "channel: ${{ needs.plan.outputs.lane }}",
-                     "dry-run: false"):
+                     "sequence: ${{ needs.build.outputs.built-at }}", "dry-run: false"):
             self.assertIn(line, catalog_job)
 
     def test_called_workflows_declare_what_the_pipeline_reads(self):
-        for workflow, outputs in (("mac-image.yml", ("name", "payload", "sha256")),
+        for workflow, outputs in (("mac-image.yml", ("name", "payload", "sha256", "built-at")),
                                   ("mac-acceptance.yml", ("result", "evidence-artifact", "evidence-run-id")),
                                   ("mac-upload.yml", ("payload", "installer-data", "evidence"))):
             for output in outputs:
@@ -193,18 +194,116 @@ class Ordering(unittest.TestCase):
                     self.assertRegex(text(WORKFLOWS / workflow),
                                      rf"\n      {re.escape(output)}:\n        description: [^\n]*\n        value: \$\{{\{{ jobs\.")
 
+    def test_pipeline_concurrency_is_job_scoped_so_catalog_approval_never_blocks_builds(self):
+        # Workflow-level concurrency holds the lane while a run sits waiting on
+        # catalog-release approval, starving newer runs on that lane.
+        self.assertNotRegex("\n".join(lines(PIPELINE)), r"""(?m)^["']?concurrency["']?\s*:""")
+        build_job = self.jobs["build"]
+        self.assertIn(
+            "group: mac-release-pipeline-build-${{ needs.plan.outputs.lane }}${{ inputs.dry-run && format('-dryrun-{0}', github.run_id) || '' }}",
+            build_job,
+        )
+        self.assertIn("dry-run: ${{ inputs.dry-run }}", build_job)
+        self.assertIn("cancel-in-progress: false", build_job)
+        self.assertIn(
+            "group: mac-image-${{ inputs.lane || 'edge' }}${{ inputs.dry-run && format('-dryrun-{0}', github.run_id) || '' }}",
+            text(IMAGE),
+        )
+        upload_job = self.jobs["upload"]
+        self.assertIn(
+            "group: mac-release-pipeline-upload-${{ needs.plan.outputs.lane }}${{ inputs.dry-run && format('-dryrun-{0}', github.run_id) || '' }}",
+            upload_job,
+        )
+        self.assertIn("cancel-in-progress: false", upload_job)
+        acceptance_job = jobs(ACCEPTANCE)["acceptance"]
+        group_match = re.search(r"^\s*group:\s*(.+)$", acceptance_job, re.M)
+        self.assertIsNotNone(group_match)
+        group_template = group_match.group(1).strip()
+        self.assertTrue(group_template.startswith("mac-acceptance-vm${{"))
+        expr_match = re.fullmatch(r"mac-acceptance-vm\$\{\{\s*(.+?)\s*\}\}", group_template)
+        self.assertIsNotNone(expr_match)
+
+        def eval_gha_expr(expr: str, runner: str, dry_run: bool, artifact: str, run_id: str) -> str:
+            # Evaluate the workflow's actual GitHub Actions expression using GHA
+            # truthiness (empty string is falsy) so faulty `cond && '' || x` fails.
+            py_expr = expr
+            py_expr = py_expr.replace("needs.guard.outputs.runner", "runner")
+            py_expr = py_expr.replace("inputs.dry-run", "dry_run")
+            py_expr = py_expr.replace("inputs.image-artifact", "artifact")
+            py_expr = py_expr.replace("github.run_id", "run_id")
+            py_expr = py_expr.replace("&&", " and ").replace("||", " or ")
+            return "mac-acceptance-vm" + str(
+                eval(
+                    py_expr,
+                    {"__builtins__": {}},
+                    {
+                        "runner": runner,
+                        "dry_run": dry_run,
+                        "artifact": artifact,
+                        "run_id": run_id,
+                        "format": lambda fmt, *args: fmt.format(*args),
+                        "startsWith": lambda s, prefix: s.lower().startswith(prefix.lower()),
+                        "contains": lambda s, needle: needle.lower() in s.lower(),
+                    },
+                )
+            )
+
+        ns = '["namespace-profile-arm64-linux-apple-12x32"]'
+        custom = '["self-hosted","linux","arm64","mac-acceptance"]'
+        self.assertEqual(
+            eval_gha_expr(expr_match.group(1), ns, False, "omarchy-mac-edge-2026.12.14", "99"),
+            "mac-acceptance-vm-edge",
+        )
+        self.assertEqual(
+            eval_gha_expr(expr_match.group(1), ns, False, "omarchy-mac-4.6.1-rc1-2026.12.14", "99"),
+            "mac-acceptance-vm-rc",
+        )
+        self.assertEqual(
+            eval_gha_expr(expr_match.group(1), ns, False, "omarchy-mac-4.6.1-r1-2026.12.14", "99"),
+            "mac-acceptance-vm-stable",
+        )
+        self.assertEqual(
+            eval_gha_expr(expr_match.group(1), ns, True, "omarchy-mac-edge-2026.12.14", "99"),
+            "mac-acceptance-vm-dryrun-99",
+        )
+        self.assertEqual(
+            eval_gha_expr(expr_match.group(1), ns, True, "omarchy-mac-edge-2026.12.14", "100"),
+            "mac-acceptance-vm-dryrun-100",
+        )
+        for dry_run in (False, True):
+            for artifact in (
+                "omarchy-mac-edge-2026.12.14",
+                "omarchy-mac-4.6.1-rc1-2026.12.14",
+                "omarchy-mac-4.6.1-r1-2026.12.14",
+            ):
+                self.assertEqual(
+                    eval_gha_expr(expr_match.group(1), custom, dry_run, artifact, "99"),
+                    "mac-acceptance-vm",
+                )
+        prepare_job = jobs(WORKFLOWS / "mac-catalog.yml")["prepare"]
+        self.assertIn(
+            "group: mac-catalog-prepare-${{ inputs.channel }}${{ inputs.dry-run && format('-dryrun-{0}', github.run_id) || '' }}",
+            prepare_job,
+        )
+        self.assertIn("cancel-in-progress: false", prepare_job)
+        sign_jobs = jobs(WORKFLOWS / "mac-catalog-sign.yml")
+        self.assertIn("group: mac-catalog-sign-${{ inputs.channel }}", sign_jobs["sign"])
+        self.assertIn("group: mac-catalog-publish-${{ inputs.channel }}", sign_jobs["publish"])
+
 
 class Lanes(unittest.TestCase):
     """A run without a release tag is an edge run, as the edge trigger starts it; a release tag makes
     an rc run, which builds the rc image for that tag and publishes to catalog-rc after acceptance."""
 
-    def plan(self, tag: str = "", revision: str = "", ref: str = "refs/heads/main", final_on_rc: str = "false") -> tuple[int, str]:
+    def plan(self, tag: str = "", revision: str = "", ref: str = "refs/heads/main", final_on_rc: str = "false",
+             builder_ref: str = "") -> tuple[int, str]:
         directory = Path(tempfile.mkdtemp(prefix="omarchy-pipeline-plan-"))
         self.addCleanup(shutil.rmtree, directory)
         output = directory / "output"
         output.write_text("")
         env = {"PATH": os.environ["PATH"], "EVENT": "workflow_dispatch", "GITHUB_REF": ref, "DRY_RUN": "true",
-               "RELEASE_TAG": tag, "MAC_REVISION": revision, "FINAL_TAG_ON_RC": final_on_rc, "GITHUB_OUTPUT": str(output)}
+               "RELEASE_TAG": tag, "MAC_REVISION": revision, "FINAL_TAG_ON_RC": final_on_rc,
+               "BUILDER_REF": builder_ref, "GITHUB_OUTPUT": str(output)}
         result = subprocess.run(["bash", "--noprofile", "--norc", "-c", step_script(PIPELINE, "Refuse a run off main")],
                                 cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.output = result.stdout + result.stderr
@@ -233,6 +332,19 @@ class Lanes(unittest.TestCase):
                               ("v4.5.0-rc2", "0"), ("v4.5.0-rc2", "1a"), ("", "2")):
             with self.subTest(tag=tag, revision=revision):
                 self.assertEqual(self.plan(tag, revision), (1, ""))
+
+    def test_a_builder_ref_is_a_full_sha_for_an_rc_or_stable_run_only(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        self.assertEqual(self.plan("v4.5.0-rc2", builder_ref=sha), (0, "lane=rc\nrelease-tag=v4.5.0-rc2\nmac-revision=1\n"),
+                         self.output)
+        self.assertEqual(self.plan("v4.5.0", builder_ref=sha), (0, "lane=stable\nrelease-tag=v4.5.0\nmac-revision=1\n"),
+                         self.output)
+        self.assertEqual(self.plan(builder_ref=sha), (1, ""))
+        self.assertIn("rc or stable respin only", self.output)
+        for ref in (sha[:12], "main", sha.upper(), sha + "0"):
+            with self.subTest(ref=ref):
+                self.assertEqual(self.plan("v4.5.0-rc2", builder_ref=ref), (1, ""))
+                self.assertIn("builder-ref must be a full commit sha", self.output)
         self.assertEqual(self.plan("v4.5.0-rc2", ref="refs/heads/feature"), (1, ""))
 
     def test_the_build_takes_the_lane_and_the_catalog_its_channel(self):
@@ -373,7 +485,7 @@ class Secrets(unittest.TestCase):
 
 class Hardening(unittest.TestCase):
     PIPELINE_FILES = ("mac-release-pipeline.yml", "mac-acceptance.yml", "mac-image.yml", "recovery-app.yml",
-                      "mac-upload.yml", "mac-catalog.yml", "edge-dispatch.yml", "mac-mirror.yml")
+                      "mac-upload.yml", "mac-catalog.yml", "edge-dispatch.yml", "release-dispatch.yml", "mac-mirror.yml")
 
     def test_every_action_is_pinned_to_a_commit(self):
         for workflow in sorted(WORKFLOWS.glob("*.yml")):
@@ -390,7 +502,7 @@ class Hardening(unittest.TestCase):
 
     def test_permissions_start_from_nothing_and_every_job_names_its_own(self):
         self.assertIn("\npermissions:\n  contents: read\n", text(WORKFLOWS / "mac-image.yml"))
-        for name in ("mac-upload.yml", "mac-catalog.yml", "edge-dispatch.yml"):
+        for name in ("mac-upload.yml", "mac-catalog.yml", "edge-dispatch.yml", "release-dispatch.yml"):
             self.assertIn("\npermissions: {}\n", text(WORKFLOWS / name))
         for name in ("mac-release-pipeline.yml", "mac-acceptance.yml"):
             with self.subTest(name):
@@ -828,7 +940,9 @@ class NativeRecovery(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_the_image_job_waits_for_the_recovery_app(self):
-        self.assertEqual(list(self.jobs), ["recovery", "build", "attest"])
+        self.assertEqual(list(self.jobs), ["check", "recovery", "build", "attest"])
+        self.assertEqual(field(self.jobs["recovery"], "needs"), "check")
+        self.assertEqual(condition(self.jobs["check"]), condition(self.jobs["build"]))
         self.assertEqual(field(self.jobs["recovery"], "uses"), "./.github/workflows/recovery-app.yml")
         self.assertEqual(field(self.jobs["build"], "needs"), "recovery")
         self.assertIn("RECOVERY_SHA256: ${{ needs.recovery.outputs.manifest-sha256 }}", self.jobs["build"])
@@ -907,7 +1021,7 @@ class NativeRecovery(unittest.TestCase):
         log = Path(self.tmp.name) / "calls"
         (tools / "mac-image-inputs").write_text(
             f'printf "mac-image-inputs %s\\n" "$*" >>{log}\n'
-            f'printf "format=2\\nrecovery_app_manifest_sha256=%s\\n" {pinned} >"$2"\n')
+            f'printf "format=3\\nrecovery_app_manifest_sha256=%s\\n" {pinned} >"$2"\n')
         (tools / "build-mac-image").write_text(f'printf "build-mac-image %s\\n" "$*" >>{log}\n')
         return checkout
 
@@ -954,10 +1068,82 @@ class NativeRecovery(unittest.TestCase):
         self.assertIn('"$WORK/evidence/recovery-source.txt"', step_script(IMAGE, "Stage the image"))
 
 
+class BuilderRef(unittest.TestCase):
+    """A 4.5 respin builds with the last image-builder that pins asahi-alarm (builder-ref): a commit on main only."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        git = lambda *args: subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+        self.git = git
+        git("init", "-q", "-b", "main")
+        git("-c", "user.name=t", "-c", "user.email=t@invalid", "commit", "-q", "--allow-empty", "-m", "old")
+        self.old = git("rev-parse", "HEAD")
+        git("-c", "user.name=t", "-c", "user.email=t@invalid", "commit", "-q", "--allow-empty", "-m", "new")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("checkout", "-q", "-b", "side", self.old)
+        git("-c", "user.name=t", "-c", "user.email=t@invalid", "commit", "-q", "--allow-empty", "-m", "side")
+        self.side = git("rev-parse", "HEAD")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def check(self, ref: str, checked_out: str, lane: str = "rc") -> subprocess.CompletedProcess:
+        self.git("checkout", "-q", "--detach", checked_out)
+        env = {"PATH": os.environ["PATH"], "BUILDER_REF": ref, "LANE": lane}
+        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", step_script(IMAGE, "Check the builder")],
+                              cwd=self.repo, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+    def early_check(self, ref: str, lane: str) -> subprocess.CompletedProcess:
+        env = {"PATH": os.environ["PATH"], "BUILDER_REF": ref, "LANE": lane}
+        script = step_script(IMAGE, "Refuse a lane or builder the build would refuse")
+        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script],
+                              env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+    def test_both_workflows_take_the_builder_ref(self):
+        self.assertIn("builder-ref: ${{ inputs.builder-ref }}", jobs(PIPELINE)["build"])
+        self.assertIn("ref: ${{ inputs.builder-ref }}", jobs(IMAGE)["build"])
+        self.assertIn("BUILDER_REF: ${{ inputs.builder-ref }}", jobs(IMAGE)["build"])
+
+    def test_an_earlier_main_commit_builds_an_rc_or_stable_respin(self):
+        self.assertEqual(self.check("", self.old, "edge").returncode, 0)
+        for lane in ("rc", "stable"):
+            with self.subTest(lane=lane):
+                result = self.check(self.old, self.old, lane)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_edge_image_builds_with_mains_builder(self):
+        result = self.check(self.old, self.old, "edge")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rc or stable respin only", result.stdout + result.stderr)
+
+    def test_the_image_workflow_refuses_a_bad_builder_ref_before_the_recovery_app(self):
+        self.assertIn("LANE: ${{ inputs.lane || 'edge' }}", jobs(IMAGE)["check"])
+        self.assertIn("BUILDER_REF: ${{ inputs.builder-ref }}", jobs(IMAGE)["check"])
+        for ref, lane in (("", "edge"), ("", "rc"), (self.old, "rc"), (self.old, "stable")):
+            with self.subTest(ref=ref, lane=lane):
+                result = self.early_check(ref, lane)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for ref, lane, message in ((self.old, "edge", "rc or stable respin only"),
+                                   (self.old[:12], "rc", "full commit sha"), ("main", "stable", "full commit sha"),
+                                   ("", "beta", "the lane must be edge, rc or stable")):
+            with self.subTest(ref=ref, lane=lane):
+                result = self.early_check(ref, lane)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stdout + result.stderr)
+
+    def test_a_branch_commit_or_a_short_ref_does_not(self):
+        for ref, checked_out in ((self.side, self.side), (self.old[:12], self.old), ("main", self.old)):
+            with self.subTest(ref=ref):
+                result = self.check(ref, checked_out)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("builder-ref", result.stdout + result.stderr)
+
+
 class Plan(unittest.TestCase):
     def plan(self, dry_run: str, ref: str, event: str = "workflow_dispatch") -> int:
         env = {"PATH": os.environ["PATH"], "DRY_RUN": dry_run, "GITHUB_REF": ref, "EVENT": event,
-               "RELEASE_TAG": "", "MAC_REVISION": "", "GITHUB_OUTPUT": os.devnull}
+               "RELEASE_TAG": "", "MAC_REVISION": "", "BUILDER_REF": "", "GITHUB_OUTPUT": os.devnull}
         return subprocess.run(["bash", "--noprofile", "--norc", "-c", step_script(PIPELINE, "Refuse a run off main")], env=env,
                               stdin=subprocess.DEVNULL, capture_output=True).returncode
 
@@ -1030,20 +1216,20 @@ class CatalogInputs(unittest.TestCase):
         self.engine = json.loads(CONFIG.read_text())["engine"]
         self.pinned = catalog.pipeline_engine(self.engine)
 
-    def run_step(self, installer, dry_run: str, engine=None) -> tuple[int, str]:
+    def run_step(self, installer, dry_run: str, engine=None, lane: str = "stable") -> tuple[int, str]:
         config = self.directory / "config.json"
         config.write_text(json.dumps({"engine": engine or self.engine, "installer": installer}))
         output = self.directory / "output"
         output.write_text("")
         env = {"PATH": os.environ["PATH"], "DRY_RUN": dry_run, "PIPELINE_CONFIG": str(config),
-               "GITHUB_OUTPUT": str(output)}
+               "GITHUB_OUTPUT": str(output), "LANE": lane}
         result = subprocess.run(["bash", "--noprofile", "--norc", "-c", step_script(PIPELINE, "Read the engine and app blocks")],
                                 cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         return result.returncode, output.read_text() + result.stdout + result.stderr
 
     def installer(self) -> dict:
-        return {"minimumVersion": "2.3.0", "latestVersion": "2.3.0",
-                "downloadURL": f"https://github.com/{catalog.stopgap_repo()}/releases/download/v2.3.0/app.dmg"}
+        return {"minimumVersion": "2.3.17", "latestVersion": "2.3.17",
+                "downloadURL": f"https://github.com/{catalog.stopgap_repo()}/releases/download/v2.3.17/app.dmg"}
 
     def test_a_real_run_without_an_app_release_stops_before_the_upload(self):
         status, output = self.run_step(None, "false")
@@ -1069,7 +1255,24 @@ class CatalogInputs(unittest.TestCase):
         self.assertEqual(catalog.engine_app_floor(normalized), (2, 3, 0))
         with self.assertRaisesRegex(catalog.Refusal, "needs app 2.3.0 or later"):
             catalog.check_installer({**self.installer(), "minimumVersion": "2.2.0"}, normalized)
-        self.assertEqual(catalog.check_installer(self.installer(), normalized)["minimumVersion"], "2.3.0")
+        self.assertEqual(catalog.check_installer({**self.installer(), "minimumVersion": "2.3.0"}, normalized)["minimumVersion"], "2.3.0")
+
+    def test_an_edge_run_needs_its_macs_app_floor_before_the_upload(self):
+        # Every lane offers the MacBook Neo (apple,j700), and edge also offers
+        # the M4 Macs; all of them require app 2.3.17 or newer.
+        older = {"minimumVersion": "2.3.16", "latestVersion": "2.3.17",
+                 "downloadURL": f"https://github.com/{catalog.stopgap_repo()}/releases/download/v2.3.17/app.dmg"}
+        status, output = self.run_step(older, "false", lane="edge")
+        self.assertNotEqual(status, 0)
+        self.assertIn("apple,j616s needs app 2.3.17 or newer", output)
+        self.assertIn("apple,j700 needs app 2.3.17 or newer", output)
+        for lane in ("rc", "stable"):
+            status, output = self.run_step(older, "false", lane=lane)
+            self.assertNotEqual(status, 0, lane)
+            self.assertIn("apple,j700 needs app 2.3.17 or newer", output)
+        for lane in ("edge", "rc", "stable"):
+            status, output = self.run_step(self.installer(), "false", lane=lane)
+            self.assertEqual(status, 0, output)
 
     def test_a_good_block_becomes_the_catalogs_inputs(self):
         status, output = self.run_step(self.installer(), "false")

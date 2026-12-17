@@ -44,6 +44,9 @@
     /// size would find them complete and skip installing, so nothing is
     /// installed until setting them aside works; each request tries again.
     case earlierInstallRecordUncleared
+    /// The helper could not read or durably record the current boot session
+    /// UUID before starting a privileged installation.
+    case bootSessionUnavailable
   }
 
   /// Whether the helper is idle, working on a job, or held for replacement by
@@ -71,6 +74,13 @@
     /// shortens or stretches a hold.
     private func lapsed(_ since: ContinuousClock.Instant) -> Bool {
       ContinuousClock.now - since > .seconds(replacementLapse)
+    }
+
+    var isWorking: Bool {
+      lock.withLock {
+        if case .working = phase { return true }
+        return false
+      }
     }
 
     func beginJob() throws {
@@ -127,8 +137,6 @@
   }
 
   public actor ClosedEngineHelperServer {
-    private static let explicitlyUnsupportedDevices = ["apple,j614s"]
-
     private let workingDirectory: URL
     private let credentialValidator: any MachineOwnerCredentialValidating
     private let executor: any ImportedEngineHandoffExecuting
@@ -137,6 +145,14 @@
     private let removalAdminValidator: @Sendable (MachineOwnerAuthorization) throws -> Void
     private let espDisks: any InstallConfESPDiskOperating
     private let selfUninstaller: any HelperSelfUninstalling
+    /// Holds `kIOPMAssertionTypeNoIdleSleep` during privileged disk work so
+    /// idle sleep cannot interrupt long APFS shrinks or removals. Tradeoff: if
+    /// an operation stalls on battery, the Mac stays awake until the user
+    /// intervenes.
+    private let keepAwakeFactory: @Sendable (String) -> any InstallerKeepAwakeHolding
+    private let currentBootSessionUUID: @Sendable () -> String?
+    static let installKeepAwakeReason = "Omarchy installer modifying disk"
+    static let removalKeepAwakeReason = "Omarchy installer removing installation"
     /// Jobs and replacement share this state; see `HelperWorkState`.
     nonisolated let work: HelperWorkState
     /// Set once a removal completes and the helper is uninstalling itself. Kept
@@ -169,6 +185,13 @@
       removalAdminValidator = requireRemovalAdministrator
       espDisks = DiskutilInstallConfESPOperator()
       self.selfUninstaller = selfUninstaller
+      keepAwakeFactory = {
+        CompositeInstallerKeepAwake([
+          IOPMInstallerKeepAwake(reason: $0),
+          StorageKitIdleExitGuard(),
+        ])
+      }
+      currentBootSessionUUID = { try? InstallBootSessionMarker.currentBootSessionUUID() }
     }
 
     init(
@@ -178,7 +201,13 @@
       removalAdminValidator: @escaping @Sendable (MachineOwnerAuthorization) throws -> Void,
       espDisks: any InstallConfESPDiskOperating = DiskutilInstallConfESPOperator(),
       selfUninstaller: any HelperSelfUninstalling = NoHelperSelfUninstall(),
-      work: HelperWorkState = HelperWorkState()
+      work: HelperWorkState = HelperWorkState(),
+      keepAwakeFactory: @escaping @Sendable (String) -> any InstallerKeepAwakeHolding = {
+        IOPMInstallerKeepAwake(reason: $0)
+      },
+      currentBootSessionUUID: @escaping @Sendable () -> String? = {
+        try? InstallBootSessionMarker.currentBootSessionUUID()
+      }
     ) {
       self.workingDirectory = workingDirectory
       self.executor = executor
@@ -189,6 +218,8 @@
       self.removalAdminValidator = removalAdminValidator
       self.espDisks = espDisks
       self.selfUninstaller = selfUninstaller
+      self.keepAwakeFactory = keepAwakeFactory
+      self.currentBootSessionUUID = currentBootSessionUUID
     }
 
     /// - Parameter clientBundle: the bundle of the installer asking, whose own
@@ -283,6 +314,7 @@
       }
       // One use only, including failures. A fresh review must obtain a new plan.
       removalPlan = nil
+      let makeKeepAwake = keepAwakeFactory
       let validator = credentialValidator
       let workingDirectory = self.workingDirectory
       let journalURL = workingDirectory.appendingPathComponent(
@@ -294,6 +326,12 @@
             throw RemovalFailure(message: "The macOS account or password was not accepted.")
           }
           try validateAdministrator(authorization)
+          // Acquire after credential checks and release before retirement can
+          // arm its exit countdown, so bad credentials never touch host guards
+          // and cleanup finishes before helper self-uninstall begins.
+          let keepAwake = makeKeepAwake(Self.removalKeepAwakeReason)
+          keepAwake.acquire()
+          defer { keepAwake.release() }
           let executor = OmarchyRemovalExecutor(disks: disks)
           try executor.execute(approved.plan, authorization: authorization) { next in
             // The private journal is durable before each mutation, without
@@ -309,7 +347,10 @@
           var message =
             name.map {
               "“\($0)” and its data have been removed. The freed space is now part of macOS."
-            } ?? "The free space is now part of macOS."
+            }
+            ?? (approved.plan.isTrappedSpaceRecovery
+              ? "The trapped space has been returned to macOS."
+              : "The free space is now part of macOS.")
           do {
             try settleCompletedRemoval(journalURL, in: workingDirectory)
           } catch {
@@ -320,12 +361,23 @@
           }
           return OmarchyRemovalReply(completed: true, message: message)
         } catch {
+          if (error as? RemovalFailure)?.nothingDeleted == true,
+            (try? FileManager.default.removeItem(at: journalURL)) != nil
+          {
+            // Once the file is gone the reply says so. A failed fsync can at
+            // worst bring the record back, which only blocks until reviewed.
+            phase = "checking"
+            try? synchronizeDirectory(workingDirectory)
+          }
           let detail = (error as? RemovalFailure)?.message ?? "macOS could not complete removal."
           let message: String
           if phase == "checking" {
             message =
               (error as? RemovalFailure)?.complete == true
               ? detail : "\(detail) No disk changes were made."
+          } else if approved.plan.isTrappedSpaceRecovery {
+            message =
+              "Trapped-space recovery stopped partway. \(detail) Don’t start again; the removal record was kept for recovery."
           } else if approved.plan.kind == .freeSpace {
             message =
               "macOS couldn’t confirm it took the free space. The space may still be unallocated. \(detail) Don’t start again; the removal record was kept for recovery."
@@ -339,7 +391,9 @@
           return OmarchyRemovalReply(requiresReview: phase != "checking", message: message)
         }
       }.value
-      if reply.completed, selfUninstaller.uninstallsAfterRemoval {
+      if reply.completed, !approved.plan.isTrappedSpaceRecovery,
+        selfUninstaller.uninstallsAfterRemoval
+      {
         // Nothing of Omarchy is left, so a helper the app installed itself
         // goes too; the app sets it up again at the next install. It takes no
         // more work from here on, before this reply even leaves. A helper the
@@ -400,19 +454,47 @@
         throw ClosedEngineHelperError.invalidMachineOwnerCredentials
       }
 
+      let keepAwake = keepAwakeFactory(Self.installKeepAwakeReason)
+      keepAwake.acquire()
+      defer { keepAwake.release() }
+
       let package = try InstallerPerformance.measure("helper_import") {
         try importer.prepare(from: packageDirectory, in: workingDirectory)
       }
       defer { try? FileManager.default.removeItem(at: package.packageURL) }
 
-      guard
-        !Self.explicitlyUnsupportedDevices.contains(
-          package.deviceIdentifier
-        )
-      else {
-        throw ClosedEngineHelperError.unsupportedDevice(
-          package.deviceIdentifier
-        )
+      guard let bootSessionUUID = currentBootSessionUUID() else {
+        throw ClosedEngineHelperError.bootSessionUnavailable
+      }
+
+      var reconciliationOutcome: UncommittedAPFSJournalReconciler.Outcome = .notApplicable
+      if operation == .install {
+        let directory = workingDirectory
+        let disks = removalDisks
+        do {
+          reconciliationOutcome = try await Task.detached {
+            try UncommittedAPFSJournalReconciler.reconcileIfUnchanged(
+              package: package,
+              workingDirectory: directory,
+              disks: disks
+            )
+          }.value
+        } catch {
+          throw ClosedEngineHelperError.earlierInstallRecordUncleared
+        }
+      }
+
+      // Preserve prior-boot recovery evidence (trapped-space observations,
+      // tight-notch checkpoints, boot-session marker) when reconciliation
+      // explicitly refused an uncommitted APFS journal.
+      if reconciliationOutcome != .leftInPlace {
+        do {
+          try InstallBootSessionMarker.clearTrappedObservation(in: workingDirectory)
+          try InstallBootSessionMarker.clearInterruptedTightNotch(in: workingDirectory)
+          try InstallBootSessionMarker.write(uuid: bootSessionUUID, in: workingDirectory)
+        } catch {
+          throw ClosedEngineHelperError.bootSessionUnavailable
+        }
       }
 
       var tailer: EngineJournalTailer?
@@ -560,6 +642,7 @@
     private let retirement: PackageInstalledAppRetirement
     private let mayRetirePackageApps: Bool
     private let clientRequirement: String?
+    private let directEndpoint: NSXPCListenerEndpoint?
 
     /// - Parameter version: the helper's build version, or empty when it
     ///   carries none.
@@ -569,17 +652,22 @@
     ///   running from PrivilegedHelperTools, removes the package's app. An
     ///   ad hoc build's helper runs from inside that app and accepts any
     ///   client with the app's identifier, so it leaves it alone.
+    /// - Parameter directEndpoint: process-scoped anonymous listener endpoint
+    ///   for peer-bound removal connections that cannot reconnect to another
+    ///   process if this helper exits.
     public init(
       server: ClosedEngineHelperServer, version: String = "",
       retirement: PackageInstalledAppRetirement = PackageInstalledAppRetirement(),
       mayRetirePackageApps: Bool = ClosedEngineXPCServiceEndpoint.runsFromPrivilegedHelperTools(),
-      clientRequirement: String? = nil
+      clientRequirement: String? = nil,
+      directEndpoint: NSXPCListenerEndpoint? = nil
     ) {
       self.server = server
       self.clientRequirement = clientRequirement
       self.version = version
       self.retirement = retirement
       self.mayRetirePackageApps = mayRetirePackageApps
+      self.directEndpoint = directEndpoint
     }
 
     public static func runsFromPrivilegedHelperTools() -> Bool {
@@ -654,6 +742,10 @@
       }
     }
 
+    public func removalEndpoint(reply: @escaping @Sendable (NSXPCListenerEndpoint?) -> Void) {
+      reply(server.isRetiring ? nil : directEndpoint)
+    }
+
     public func removal(
       ticket: String, confirmation: String, machineOwner: String, password: Data,
       reply: @escaping @Sendable (Data?, NSError?) -> Void
@@ -683,6 +775,9 @@
     public func removalFinalization(
       ticket: String, reply: @escaping @Sendable (String) -> Void
     ) {
+      if server.work.isWorking {
+        return reply(RemovalFinalization.busy.rawValue)
+      }
       guard let id = UUID(uuidString: ticket) else {
         return reply(RemovalFinalization.unknown.rawValue)
       }
@@ -831,6 +926,8 @@
       let name = record.deletingPathExtension().lastPathComponent.dropFirst("removal-".count)
       try retireExecutionJournals(
         in: workingDirectory, removal: String(name), only: only, synchronize: synchronize)
+      try InstallBootSessionMarker.clearTrappedObservation(in: workingDirectory)
+      try InstallBootSessionMarker.clearInterruptedTightNotch(in: workingDirectory)
       journal["executionJournalsRetired"] = true
       try writeRemovalRecord(
         JSONSerialization.data(withJSONObject: journal, options: [.sortedKeys]), to: record,
@@ -949,6 +1046,7 @@
     NSObject, NSXPCListenerDelegate
   {
     private let clientCodeSigningRequirement: String
+    private let directListener: NSXPCListener
     private let endpoint: ClosedEngineXPCServiceEndpoint
 
     /// - Parameter helperVersion: the build version the helper reports; by
@@ -966,9 +1064,20 @@
         throw ClosedEngineHelperError.invalidClientRequirement
       }
       self.clientCodeSigningRequirement = clientCodeSigningRequirement
+      let directListener = NSXPCListener.anonymous()
+      directListener.setConnectionCodeSigningRequirement(clientCodeSigningRequirement)
+      self.directListener = directListener
       endpoint = ClosedEngineXPCServiceEndpoint(
         server: server, version: helperVersion,
-        clientRequirement: clientCodeSigningRequirement)
+        clientRequirement: clientCodeSigningRequirement,
+        directEndpoint: directListener.endpoint)
+      super.init()
+      directListener.delegate = self
+      directListener.activate()
+    }
+
+    deinit {
+      directListener.invalidate()
     }
 
     public func listener(

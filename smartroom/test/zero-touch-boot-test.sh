@@ -81,7 +81,7 @@ if [[ -d $root/limine-entry-tool.d ]]; then
   done
 fi
 take "$TEST_LIMINE_DEFAULT"
-cmdline=$(sed -n 's/^KERNEL_CMDLINE\[default\]="\(.*\)"$/\1/p' "$TEST_LIMINE_DEFAULT")
+cmdline=$(sed -n 's/^KERNEL_CMDLINE\[default\]+\{0,1\}="\(.*\)"$/\1/p' "$TEST_LIMINE_DEFAULT")
 path='boot():/EFI/Linux/omarchy_linux-aurora.efi'
 if [[ $verify == yes ]]; then
   hash=$(printf '%128s' '')
@@ -160,7 +160,7 @@ cmp -s "$etc/limine-entry-tool.d/zz-smartroomcontroller-firmware.conf" "$test_tm
 ! grep -q '^ENABLE_VERIFICATION=' "$etc/limine" ||
   fail "first boot put ENABLE_VERIFICATION back into /etc/default/limine"
 grep -qx 'TARGET_OS_NAME="SmartRoom Firmware"' "$etc/limine" || fail "the OS name was lost"
-grep -Eq 'KERNEL_CMDLINE\[default\]="[^"]*panic=10"' "$etc/limine" ||
+grep -Eq 'KERNEL_CMDLINE\[default\]\+?="[^"]*panic=10"' "$etc/limine" ||
   fail "the derived UKI command line lost panic=10 ($(grep KERNEL_CMDLINE "$etc/limine"))"
 ! grep -qE '^ *[a-z_]*path: .*#[0-9a-f]{128}' "$esp/limine.conf" ||
   fail "first boot added a checksum to limine.conf"

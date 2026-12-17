@@ -74,7 +74,8 @@ if [[ ! -d $m/etc/pacman.d/gnupg ]]; then
     esac
   done
   cover_host_device_tree "$bootchk/m" || { echo "could not hide the host device tree" >&2; exit 1; }
-  keyrings=(archlinuxarm asahi-alarm)
+  keyrings=(archlinuxarm)
+  [[ ! -f $bootchk/m/usr/share/pacman/keyrings/asahi-alarm.gpg ]] || keyrings+=(asahi-alarm)
   [[ ! -f $bootchk/m/usr/share/pacman/keyrings/omarchy.gpg ]] || keyrings+=(omarchy)
   [[ ! -f $bootchk/m/usr/share/pacman/keyrings/smartroom.gpg ]] || keyrings+=(smartroom)
   chroot "$bootchk/m" pacman-key --init >/dev/null 2>&1 \

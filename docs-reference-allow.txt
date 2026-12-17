@@ -14,3 +14,4 @@ ref	^docs/engine-hardening\.md$	a doc on the codex/engine-hardening branch, name
 ref	^docs/site/content/02-install\.md$	the source repository's install page, named as the source repository's	^docs/extraction\.md$
 ref	^bin/omarchy-restore-image\.LICENSE$	removed from the engine archive, as the line says	^docs/extraction\.md$
 ref	^bin/omarchy$	the parent Omarchy repository's command router; the line says this repository does not contain it	^docs/pr29-review-validation\.md$
+ref	^scripts/lib/mac-stable\.mjs$	omacom/omarchy-site file named as outside this repository	^(Release/README|docs/mac-release-pipeline)\.md$

@@ -110,7 +110,7 @@
 
       private func host(
         _ scenario: RemovalPreviewScenario, cap: CGFloat, showsAccountFields: Bool = false,
-        removing: Bool = false
+        removing: Bool = false, needsAccountFirst: Bool = false
       ) -> Hosted {
         let hosted = Hosted()
         hosted.window.isReleasedWhenClosed = false
@@ -118,7 +118,7 @@
         let view = NSHostingView(
           rootView: OmarchyRemovalSheet(
             previewScenario: scenario, heightCap: cap, showsAccountFields: showsAccountFields,
-            removing: removing,
+            removing: removing, needsAccountFirst: needsAccountFirst,
             onControlFrame: { [weak hosted] id, frame in hosted?.controls[id] = frame }
           )
           .environment(\.colorScheme, .light))
@@ -147,11 +147,11 @@
         defer { hosted.window.close() }
         let label = "\(scenario) \(name) accountFields=\(showsAccountFields)"
         let size = hosted.size
-        XCTAssertGreaterThan(size.height, 200, label, file: file, line: line)
+        XCTAssertGreaterThan(size.height, 160, label, file: file, line: line)
         XCTAssertLessThanOrEqual(size.height, cap, label, file: file, line: line)
         XCTAssertEqual(hosted.view?.frame.size, size, label, file: file, line: line)
         let bounds = CGRect(origin: .zero, size: size)
-        for identifier in ["removal-message", "remove-omarchy"] {
+        for identifier in ["removal-message", "removal-confirmation", "remove-omarchy"] {
           let control = try XCTUnwrap(
             hosted.controls[identifier], "\(label): \(identifier) not laid out", file: file,
             line: line)
@@ -159,6 +159,25 @@
           XCTAssertTrue(
             bounds.contains(control), "\(label): \(identifier) \(control) outside \(bounds)",
             file: file, line: line)
+        }
+        let messageFrame = try XCTUnwrap(hosted.controls["removal-message"], file: file, line: line)
+        let confirmationFrame = try XCTUnwrap(
+          hosted.controls["removal-confirmation"], file: file, line: line)
+        XCTAssertEqual(
+          messageFrame.minX, 20, accuracy: 1, "\(label): message minX", file: file, line: line)
+        XCTAssertEqual(
+          confirmationFrame.minX, 17, accuracy: 1.5, "\(label): confirmation minX", file: file,
+          line: line)
+        if showsAccountFields {
+          let accountFrame = try XCTUnwrap(
+            hosted.controls["removal-account"], "\(label): removal-account not laid out",
+            file: file, line: line)
+          XCTAssertEqual(
+            accountFrame.minX, confirmationFrame.minX, accuracy: 0.5,
+            "\(label): account minX matches confirmation", file: file, line: line)
+          XCTAssertEqual(
+            accountFrame.maxX, confirmationFrame.maxX, accuracy: 0.5,
+            "\(label): account maxX matches confirmation", file: file, line: line)
         }
         if scenario != .asahi, !showsAccountFields || scenario == .success {
           let fields = showsAccountFields ? "-account" : ""
@@ -181,7 +200,9 @@
       }
 
       func testRemovalSheetFitsA14InchAnd13InchScreen() throws {
-        for scenario in [RemovalPreviewScenario.success, .asahi, .freeSpace, .startupDisk] {
+        for scenario in [
+          RemovalPreviewScenario.success, .asahi, .freeSpace, .trappedSpace, .startupDisk,
+        ] {
           for placement in RemovalSheetLayoutTests.placements {
             for showsAccountFields in [false, true] {
               try assertFits(
@@ -192,8 +213,31 @@
         }
       }
 
+      func testOneStepRemovalSheetShowsConfirmationAndAccountFieldsTogether() throws {
+        for placement in RemovalSheetLayoutTests.placements {
+          let hosted = host(
+            .success, cap: placement.cap, showsAccountFields: true, needsAccountFirst: true)
+          defer { hosted.window.close() }
+          let size = hosted.size
+          XCTAssertGreaterThan(size.height, 160, placement.name)
+          XCTAssertLessThanOrEqual(size.height, placement.cap, placement.name)
+          let bounds = CGRect(origin: .zero, size: size)
+          for identifier in [
+            "removal-message", "removal-confirmation", "removal-account", "remove-omarchy",
+          ] {
+            let control = try XCTUnwrap(
+              hosted.controls[identifier], "\(placement.name): \(identifier)")
+            XCTAssertFalse(control.isEmpty, "\(placement.name): \(identifier)")
+            XCTAssertTrue(
+              bounds.contains(control), "\(placement.name): \(identifier) outside \(bounds)")
+          }
+        }
+      }
+
       func testRemovingShowsOnlyTheHeadingAndTheSpinnerLine() throws {
-        for scenario in [RemovalPreviewScenario.success, .startupDisk, .freeSpace] {
+        for scenario in [
+          RemovalPreviewScenario.success, .startupDisk, .freeSpace, .trappedSpace,
+        ] {
           let hosted = host(scenario, cap: 756, showsAccountFields: true, removing: true)
           defer { hosted.window.close() }
           XCTAssertNil(hosted.controls["removal-message"], "\(scenario)")
@@ -221,7 +265,6 @@
         let natural = host(.success, cap: .greatestFiniteMagnitude, showsAccountFields: true)
         natural.window.close()
         let height = natural.size.height
-        XCTAssertLessThan(height, RemovalSheetLayout.minimumHeightCap)
         let screen = try XCTUnwrap(NSScreen.main)
         let visible = screen.visibleFrame
         let parent = NSWindow(
@@ -236,11 +279,12 @@
         defer { parent.close() }
         let cap = try XCTUnwrap(RemovalSheetLayout.heightCap(for: parent))
         XCTAssertLessThan(cap, 700)
+        let expected = min(height, cap)
         let view = NSHostingView(
           rootView: OmarchyRemovalSheet(
             previewScenario: .success, heightCap: nil, showsAccountFields: true))
         let sheet = NSWindow(
-          contentRect: CGRect(x: 0, y: 0, width: 520, height: 200), styleMask: [.titled],
+          contentRect: CGRect(x: 0, y: 0, width: 340, height: 200), styleMask: [.titled],
           backing: .buffered, defer: false)
         sheet.isReleasedWhenClosed = false
         sheet.contentView = view
@@ -249,10 +293,10 @@
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
           RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-          if abs(view.fittingSize.height - height) <= 1 { break }
+          if abs(view.fittingSize.height - expected) <= 1 { break }
         }
         XCTAssertIdentical(sheet.sheetParent, parent)
-        XCTAssertEqual(view.fittingSize.height, height, accuracy: 1)
+        XCTAssertEqual(view.fittingSize.height, expected, accuracy: 1)
         XCTAssertLessThanOrEqual(view.fittingSize.height, cap)
         XCTAssertGreaterThanOrEqual(sheet.frame.minY, visible.minY)
         XCTAssertLessThanOrEqual(sheet.frame.maxY, parent.frame.maxY)

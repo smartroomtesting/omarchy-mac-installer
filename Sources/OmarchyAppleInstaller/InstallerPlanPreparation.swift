@@ -7,6 +7,7 @@
     case unsupportedDevice(String)
     case inventoryUnavailable
     case engineVersionUnavailable
+    case trappedMacOSContainer(partitionSizeBytes: UInt64, containerCeilingBytes: UInt64)
   }
 
   public protocol InstallerPlanExecuting: Sendable {
@@ -151,6 +152,7 @@
         catalogSignature: request.release.catalogDocuments.signature,
         trustRoot: request.configuration.trustRoot,
         validationTime: request.validationTime,
+        expectedChannel: request.release.channel.rawValue,
         previouslyAcceptedCatalog: request.previouslyAcceptedCatalog
       )
       return PreparedInstallerPlanExecution(

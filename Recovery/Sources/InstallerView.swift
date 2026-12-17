@@ -8,6 +8,7 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
   private let titleLabel = NSTextField(labelWithString: "")
   private var titleWidthConstraint: NSLayoutConstraint?
   private var titleTopConstraint: NSLayoutConstraint?
+  private var footerHeightConstraint: NSLayoutConstraint?
   private let content = NSView()
   private let footer = NSView()
   private var renderedStage: Stage?
@@ -24,13 +25,16 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
   private var skipButton: NSButton?
   private var issueShowing = false
   private var issueRepair = false
+  private var detailsCoordinator = DetailsSheetCoordinator()
+  private var suppressIssueRestore = false
   private let sheets = SheetPresenter()
   private var authorizationMessage: NSTextField?
   private var authorizationField: NSSecureTextField?
   private var cancelRepairButton: NSButton?
+  private var detailsSheet: RecoverySheet?
   private var detailsViewer: LogTextView?
   private var copyButton: NSButton?
-  private var copyingLog = false
+  private var detailsDoneButton: NSButton?
   /// Modifiers held in the key window; they pick the finished screen's action.
   private var heldModifiers: NSEvent.ModifierFlags = []
   private var modifierMonitor: Any?
@@ -41,9 +45,32 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     model.onChange = { [weak self] in self?.refresh() }
     log.onChange = { [weak self] in self?.refresh() }
     sheets.onDismiss = { [weak self] in
-      self?.detailsViewer = nil
-      self?.copyButton = nil
-      self?.refresh()
+      guard let self else { return }
+      self.detailsSheet = nil
+      self.detailsViewer = nil
+      self.copyButton = nil
+      self.detailsDoneButton = nil
+      if self.detailsCoordinator.detailsShowing {
+        let outcome = self.detailsCoordinator.didDismissDetails(
+          hasPendingIssue: self.model.environmentIssue != nil,
+          hasPendingFailure: self.model.failure != nil)
+        if case .restoreRepairIssue(let issue) = outcome {
+          self.model.environmentIssue = issue
+          return
+        }
+      } else if self.sheets.active == nil {
+        self.issueShowing = false
+        self.issueRepair = false
+        if !self.suppressIssueRestore,
+          let issue = self.detailsCoordinator.takeSuspendedRepairIssueIfUnblocked(
+            hasPendingIssue: self.model.environmentIssue != nil,
+            hasPendingFailure: self.model.failure != nil)
+        {
+          self.model.environmentIssue = issue
+          return
+        }
+      }
+      self.refresh()
     }
   }
 
@@ -80,24 +107,26 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
 
     let titleWidth = titleLabel.widthAnchor.constraint(equalToConstant: 600)
     titleWidthConstraint = titleWidth
-    let titleTop = titleLabel.topAnchor.constraint(equalTo: wordmark.bottomAnchor, constant: 28)
+    let titleTop = titleLabel.topAnchor.constraint(equalTo: wordmark.bottomAnchor, constant: 18)
     titleTopConstraint = titleTop
+    let footerHeight = footer.heightAnchor.constraint(equalToConstant: 64)
+    footerHeightConstraint = footerHeight
     NSLayoutConstraint.activate([
-      wordmark.topAnchor.constraint(equalTo: root.topAnchor, constant: 62),
+      wordmark.topAnchor.constraint(equalTo: root.topAnchor, constant: 44),
       wordmark.centerXAnchor.constraint(equalTo: root.centerXAnchor),
       wordmark.widthAnchor.constraint(equalToConstant: 400),
       wordmark.heightAnchor.constraint(equalToConstant: 94),
       titleTop,
       titleLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
       titleWidth,
-      content.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 24),
+      content.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 14),
       content.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-      content.widthAnchor.constraint(equalToConstant: 510),
+      content.widthAnchor.constraint(equalToConstant: 560),
       content.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -8),
       footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 32),
       footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -32),
       footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-      footer.heightAnchor.constraint(equalToConstant: 80),
+      footerHeight,
     ])
     refresh()
   }
@@ -165,12 +194,14 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     titleLabel.stringValue = stageTitle
     titleLabel.alignment = model.stage == .account ? .left : .center
     titleWidthConstraint?.constant = model.stage == .account ? 380 : 600
-    // Title offsets balance each screen in the compact window.
+    // Title offsets and footer height balance each screen without risking overlap.
     switch model.stage {
-    case .installing: titleTopConstraint?.constant = 40
-    case .complete: titleTopConstraint?.constant = model.accountNeedsAuthorization ? 28 : 48
-    case .welcome, .account: titleTopConstraint?.constant = 28
+    case .installing: titleTopConstraint?.constant = 36
+    case .complete: titleTopConstraint?.constant = model.accountNeedsAuthorization ? 24 : 36
+    case .welcome: titleTopConstraint?.constant = 18
+    case .account: titleTopConstraint?.constant = 20
     }
+    footerHeightConstraint?.constant = model.stage == .account ? 88 : 64
     progressIndicator?.doubleValue = model.progress * 100
     operationLabel?.stringValue = model.currentOperation + "…"
     primaryButton?.isEnabled =
@@ -183,15 +214,13 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
       let wasEnabled = authorizationField?.isEnabled
       authorizationField?.isEnabled = model.canAuthorize
       if wasEnabled == false && model.canAuthorize { focusAuthorizationField() }
-      // RecoveryPrimaryButton shows its title in capitals.
-      primaryButton?.title = prompt.action.uppercased()
+      primaryButton?.title = prompt.action
       cancelRepairButton?.isHidden = prompt.purpose != .repair
       cancelRepairButton?.isEnabled = prompt.purpose == .repair && model.canAuthorize
     }
     if model.stage == .complete, let restart = primaryButton {
       let action = completionAction
-      // RecoveryPrimaryButton shows its title in capitals.
-      let title = action.title.uppercased()
+      let title = action.title
       if restart.title != title { restart.title = title }
       restart.action =
         action == .restart ? #selector(restartPressed) : #selector(showRecoveryAccountForm(_:))
@@ -200,21 +229,22 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     proxyButton?.title = model.proxyEnabled ? "Disable Proxy" : "Enable Proxy"
     accountButton?.title =
       model.creatingAccount
-      ? "PREPARING…" : model.accountAlreadyStarted ? "CONTINUE" : "CREATE ACCOUNT"
+      ? "Preparing…" : model.accountAlreadyStarted ? "Continue" : "Create Account"
     accountButton?.isEnabled = model.canCreateAccount
     if !model.accountOffered {
       skipButton?.title = model.restartingWithoutAccount ? "Restarting…" : "Skip, Restart Now"
     }
-    skipButton?.isEnabled = !model.creatingAccount && !model.restartingWithoutAccount
+    let accountEditable =
+      !model.creatingAccount && !model.restartingWithoutAccount && !model.checkingEnvironment
+    skipButton?.isEnabled = accountEditable
     if let field = accountUsernameField {
-      field.isEnabled =
-        !model.accountAlreadyStarted && !model.creatingAccount && !model.restartingWithoutAccount
+      field.isEnabled = !model.accountAlreadyStarted && accountEditable
       if field.currentEditor() == nil && field.stringValue != model.accountUsername {
         field.stringValue = model.accountUsername
       }
     }
-    accountPasswordField?.isEnabled = !model.creatingAccount && !model.restartingWithoutAccount
-    accountConfirmationField?.isEnabled = !model.creatingAccount && !model.restartingWithoutAccount
+    accountPasswordField?.isEnabled = accountEditable
+    accountConfirmationField?.isEnabled = accountEditable
     // The model drops typed passwords on Skip and failures; keep the native fields in step.
     for (field, value) in [
       (accountPasswordField, model.accountPassword),
@@ -222,8 +252,9 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     ] where value.isEmpty && field?.stringValue.isEmpty == false {
       field?.stringValue = ""
     }
-    copyButton?.title = copyingLog ? "Copying…" : "Copy Log"
-    copyButton?.isEnabled = !copyingLog
+    copyButton?.title = detailsCoordinator.copyingLog ? "Copying…" : "Copy Log"
+    copyButton?.isEnabled = !detailsCoordinator.copyingLog
+    detailsDoneButton?.isEnabled = detailsCoordinator.canDismissDetails
     detailsViewer?.update(
       text: log.text.isEmpty ? model.operations.joined(separator: "\n") : log.text)
     if (model.environmentIssue != nil || model.failure != nil) && !issueShowing
@@ -232,7 +263,7 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
       presentIssue()
     } else if let notice = model.previewNotice, sheets.active == nil {
       let done = RecoveryPrimaryButton(
-        title: "Done", target: self, action: #selector(donePanelPressed))
+        title: "Done", target: self, action: #selector(donePanelPressed), compact: true)
       done.keyEquivalent = "\r"
       present(
         RecoverySheet(
@@ -293,18 +324,25 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
       return
     }
     // Finish setup is the password request itself; refresh() fills in the copy.
-    let stack = vertical(spacing: 16)
+    let stack = vertical(spacing: 14)
     let message = label("", size: 13)
-    message.preferredMaxLayoutWidth = 470
+    message.preferredMaxLayoutWidth = 540
     stack.addArrangedSubview(message)
     authorizationMessage = message
     let field = NSSecureTextField()
     field.placeholderString = "Password"
     field.delegate = self
-    style(field)
+    style(field, width: 240, height: 30)
     stack.addArrangedSubview(field)
     authorizationField = field
-    place(stack)
+    content.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+      stack.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor),
+      stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor),
+      stack.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
+    ])
     focusAuthorizationField()
   }
 
@@ -388,9 +426,9 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
           "Enter the credentials for your macOS account and the recovery account you just created.",
           size: 12))
     } else {
-      stack.addArrangedSubview(label("Restart to start using \(SmartRoomBrand.osName).", size: 12))
+      stack.addArrangedSubview(label("Restart to start using \(SmartRoomBrand.osName).", size: 14))
     }
-    place(stack, top: 16)
+    place(stack, top: 12)
   }
 
   private func buildFooter() {
@@ -463,15 +501,15 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     return row
   }
 
-  private func style(_ field: NSTextField) {
+  private func style(_ field: NSTextField, width: CGFloat = 380, height: CGFloat = 28) {
     field.font = OmarchyTheme.body
     field.textColor = OmarchyTheme.text
     field.isBezeled = true
     field.bezelStyle = .roundedBezel
     field.focusRingType = .exterior
     field.translatesAutoresizingMaskIntoConstraints = false
-    field.widthAnchor.constraint(equalToConstant: 380).isActive = true
-    field.heightAnchor.constraint(equalToConstant: 28).isActive = true
+    field.widthAnchor.constraint(equalToConstant: width).isActive = true
+    field.heightAnchor.constraint(equalToConstant: height).isActive = true
   }
 
   private func vertical(spacing: CGFloat) -> NSStackView {
@@ -487,7 +525,7 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     _ text: String, size: CGFloat, alignment: NSTextAlignment = .center
   ) -> NSTextField {
     let field = NSTextField(labelWithString: text)
-    field.font = OmarchyTheme.mono(size)
+    field.font = OmarchyTheme.font(size)
     field.textColor = OmarchyTheme.secondaryText
     field.alignment = alignment
     field.lineBreakMode = .byWordWrapping
@@ -604,18 +642,30 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
 
   private func closePanel() { sheets.close() }
 
-  /// Utilities → Show Details. A failure sheet gives way to the details, as
-  /// its own Show details button once did; any other sheet keeps it disabled.
+  /// Utilities → Show Details. Failure sheets give way to the log; pairing and
+  /// startup-disk repair sheets return once the log closes.
   @objc func showDetails(_ sender: Any?) {
     guard canShowDetails else { return }
+    let suspendedIssue = detailsCoordinator.beginPresentingDetails(
+      from: model.environmentIssue, isRepair: issueShowing && issueRepair)
+    suppressIssueRestore = true
     if issueShowing { issueCancelPressed() }
-    presentDetails()
+    suppressIssueRestore = false
+    let shown = presentDetails()
+    if let restoreIssue = detailsCoordinator.finishPresentingDetails(
+      shown: shown, suspendedIssue: suspendedIssue),
+      model.environmentIssue == nil, model.failure == nil
+    {
+      model.environmentIssue = restoreIssue
+    }
   }
 
   private var canShowDetails: Bool {
-    // There is nothing to show before the first attempt has logged anything.
-    guard model.stage != .welcome || !log.text.isEmpty else { return false }
-    return sheets.active == nil || (issueShowing && !issueRepair)
+    DetailsSheetCoordinator.canShowDetails(
+      isWelcome: model.stage == .welcome,
+      hasLogOutput: !log.text.isEmpty,
+      hasActiveSheet: sheets.active != nil,
+      issueShowing: issueShowing)
   }
 
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -627,52 +677,77 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     }
   }
 
-  private func presentDetails() {
+  private var detailsMessage: String {
+    var text =
+      "Boot security is reduced only for this \(SmartRoomBrand.osName) installation. Your macOS security settings are unchanged."
+    if log.truncated {
+      text += " Showing recent output. Copy Log includes this attempt’s full log."
+    }
+    if let error = detailsCoordinator.copyError {
+      text += "\nCould not copy the log: \(error)"
+    }
+    return text
+  }
+
+  @discardableResult private func presentDetails() -> Bool {
     let viewer = LogTextView(
       text: log.text.isEmpty ? model.operations.joined(separator: "\n") : log.text)
     viewer.translatesAutoresizingMaskIntoConstraints = false
     viewer.widthAnchor.constraint(equalToConstant: 474).isActive = true
     detailsViewer = viewer
     let copy = RecoverySecondaryButton(
-      title: "Copy Log", target: self, action: #selector(copyLogPressed))
+      title: "Copy Log", target: self, action: #selector(copyLogPressed), compact: true)
     copyButton = copy
     let done = RecoveryPrimaryButton(
-      title: "Done", target: self, action: #selector(donePanelPressed))
+      title: "Done", target: self, action: #selector(donePanelPressed), compact: true)
     done.keyEquivalent = "\r"
+    detailsDoneButton = done
     let panel = RecoverySheet(
       title: "Installation details",
-      message:
-        "Boot security is reduced only for this \(SmartRoomBrand.osName) installation. Your macOS security settings are unchanged."
-        + (log.truncated
-          ? " Showing recent output. Copy Log includes this attempt’s full log." : ""),
+      message: detailsMessage,
       width: 550, body: viewer,
       bodyHeight: RecoveryWindowLayout.detailsLogHeight(
         windowHeight: view.window?.frame.height ?? RecoveryWindowLayout.compactHeight),
       buttons: [copy, done])
-    present(panel)
+    detailsSheet = panel
+    let shown = present(panel)
+    if !shown {
+      detailsSheet = nil
+      detailsViewer = nil
+      copyButton = nil
+      detailsDoneButton = nil
+    }
+    return shown
   }
 
   @objc private func copyLogPressed() {
-    guard !copyingLog else { return }
-    copyingLog = true
+    guard detailsCoordinator.startCopyLog() else { return }
+    detailsSheet?.updateMessage(detailsMessage)
     refresh()
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
       let result = Result { try self.log.fullText() }
       DispatchQueue.main.async {
-        self.copyingLog = false
-        self.refresh()
+        let errorMessage: String?
         switch result {
         case .success(let text):
           NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(text, forType: .string)
-        case .failure(let error): self.model.failure = error.localizedDescription
+          errorMessage =
+            NSPasteboard.general.setString(text, forType: .string)
+            ? nil : "The clipboard could not be updated."
+        case .failure(let error):
+          errorMessage = error.localizedDescription
         }
+        if self.detailsCoordinator.finishCopyLog(error: errorMessage) {
+          self.detailsSheet?.updateMessage(self.detailsMessage)
+        }
+        self.refresh()
       }
     }
   }
 
   @objc private func donePanelPressed() {
+    guard detailsCoordinator.canDismissDetails else { return }
     model.previewNotice = nil
     closePanel()
   }
@@ -683,28 +758,35 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
     let buttons: [NSButton]
     if issueRepair {
       let cancel = RecoverySecondaryButton(
-        title: "Cancel", target: self, action: #selector(issueCancelPressed))
+        title: "Cancel", target: self, action: #selector(issueCancelPressed), compact: true)
       cancel.keyEquivalent = "\u{1b}"
       let repair = RecoveryPrimaryButton(
-        title: "Set Startup Disk and Shut Down", target: self,
-        action: #selector(issueRepairPressed))
+        title: issue?.repairButtonTitle ?? "Set Startup Disk and Shut Down", target: self,
+        action: #selector(issueRepairPressed), compact: true)
       buttons = [cancel, repair]
     } else {
       // The details are in Utilities → Show Details, so OK is the only action.
       let done = RecoveryPrimaryButton(
-        title: "OK", target: self, action: #selector(issueCancelPressed))
+        title: "OK", target: self, action: #selector(issueCancelPressed), compact: true)
       done.keyEquivalent = "\r"
       buttons = [done]
     }
     let panel = RecoverySheet(
       title: issue?.title ?? "Setup could not finish",
-      message: issue?.message ?? model.failure ?? "",
+      message: issue?.message(
+        volumePath: RecoveryActions.volume.path,
+        volumeName: RecoveryActions.volumeName,
+        systemUUID: RecoveryActions.systemUUID,
+        hasSetupLauncher: RecoveryActions.hasVerifiedSetupLauncher) ?? model.failure ?? "",
       width: 460, body: NSView(), bodyHeight: 0, buttons: buttons)
     issueShowing = present(panel)
+    if !issueShowing { issueRepair = false }
   }
 
   @objc private func issueRepairPressed() {
     issueShowing = false
+    issueRepair = false
+    detailsCoordinator.clearSuspendedRepairIssue()
     model.environmentIssue = nil
     model.failure = nil
     closePanel()
@@ -713,6 +795,7 @@ final class InstallerView: NSViewController, NSTextFieldDelegate, NSMenuItemVali
 
   @objc private func issueCancelPressed() {
     issueShowing = false
+    issueRepair = false
     model.environmentIssue = nil
     model.failure = nil
     closePanel()

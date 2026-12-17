@@ -35,6 +35,15 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
 
   func inspectRecoveryAccount() async throws -> RecoveryAccountReply? {
     guard refreshHelperStatus().isReady else { return nil }
+    // Never wake a stopped incompatible helper during this optional startup
+    // check (including package-managed builds whose older helper may predate
+    // `removalFinalization`).
+    let observation = await StartupHelperWorkProbe(
+      submitter: InstallerHelperSetup.submitter
+    ).observeDetailed()
+    guard !StartupHelperWorkProbe.shouldSkipOptionalRecoveryLookup(observation: observation) else {
+      return nil
+    }
     // A helper another build installed refuses this app until helper setup
     // replaces it; until then it has no installation to report.
     guard await probeHelperStatus().isCurrent else { return nil }
@@ -87,32 +96,143 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
   // MARK: Inspection
 
   func inspect() async throws -> HostDisplay {
-    let host = try await Task.detached(priority: .userInitiated) {
-      try AppleSiliconHostInspector().inspect()
-    }.value
-
-    var engine: ValidatedEngineTranscript?
-    var transcript: Data?
-    var engineFailure: String?
-    do {
-      let inspection = try await EngineInspectionRunner().inspect()
-      guard
-        inspection.validated.deviceIdentifier == host.identity.deviceIdentifier
-      else {
-        engineFailure = PlainLanguage.engineIdentityMismatch
-        throw InstallerAppError.hostChanged
+    let gate = HostInspectionGate(
+      observeHelperWork: {
+        await StartupHelperWorkProbe(submitter: InstallerHelperSetup.submitter).observeWork()
+      },
+      detectActiveResize: {
+        await Task.detached(priority: .userInitiated) {
+          ActiveAPFSResizeDetector().detect()
+        }.value
+      },
+      inspectHost: {
+        try await Task.detached(priority: .userInitiated) {
+          try AppleSiliconHostInspector().inspect()
+        }.value
+      },
+      inspectTrappedTopology: { host in
+        await Task.detached(priority: .userInitiated) {
+          AppleSiliconHostInspector().trappedTopology(
+            physicalStoreIdentifier: host.storage.physicalStoreIdentifier
+          )
+        }.value
+      },
+      inspectEngine: { _ in
+        let inspection = try await EngineInspectionRunner().inspect()
+        return HostInspectionGate.EngineInspectionOutput(
+          validated: inspection.validated,
+          transcript: inspection.transcript
+        )
       }
-      engine = inspection.validated
-      transcript = inspection.transcript
-    } catch ValidationEngineArtifactError.unavailable {
-      engineFailure = PlainLanguage.engineUnavailable
-    } catch InstallerAppError.hostChanged {
-      // engineFailure already set above.
-    } catch {
-      engineFailure =
-        "The disk compatibility check failed. Installation is unavailable. Details: \(String(describing: error))"
-    }
+    )
 
+    let outcome = try await gate.run(
+      engineUnavailableMessage: PlainLanguage.engineUnavailable,
+      engineIdentityMismatchMessage: PlainLanguage.engineIdentityMismatch
+    )
+
+    switch outcome {
+    case .activeWork(let helperWorking, let activeResize):
+      resetInspectionState()
+      let targetKind: ActiveResizeTargetKind
+      if let store = activeResize?.storeIdentifier {
+        targetKind = await Task.detached(priority: .userInitiated) {
+          ResizeActivityMonitor.classifyTarget(store)
+        }.value
+      } else {
+        targetKind = .unknown
+      }
+      return HostDisplay(
+        chipAndSpace: "",
+        supported: false,
+        activeWork: ActiveWorkDisplay(
+          helperWorking: helperWorking,
+          activeResizePID: activeResize?.pid,
+          activeResizeStartTime: activeResize?.startTime,
+          activeResizeStoreIdentifier: activeResize?.storeIdentifier,
+          activeResizeTarget: targetKind
+        )
+      )
+
+    case .helperWorkUnknown(let reason):
+      resetInspectionState()
+      return HostDisplay(
+        chipAndSpace: "",
+        supported: false,
+        workStateUnknown: true,
+        workStateUnknownReason: reason
+      )
+
+    case .trappedContainer(let host, let topology, _, let canRecoverViaRemoval):
+      resetInspectionState(host: host)
+      let chipAndFreeSpace =
+        "\(host.identity.chip) · \(PlainLanguage.bytes(host.storage.containerFreeBytes)) free"
+      let displayTopology: TrappedContainerTopology
+      switch topology {
+      case .directToRecovery:
+        displayTopology = .directToRecovery
+      case .middlePartitionsPresent:
+        displayTopology = .middlePartitionsPresent
+      case .unexpectedLayout:
+        displayTopology = .unexpectedLayout
+      case .unreadable:
+        displayTopology = .unreadable
+      }
+      let notchBlockedByLowFreeSpace =
+        !canRecoverViaRemoval
+        && HostInspectionGate.trappedNotchBlockedByLowFreeSpace(
+          partitionSize: host.storage.physicalStoreSizeBytes,
+          containerCeiling: host.storage.containerCeilingBytes,
+          containerFreeBytes: host.storage.containerFreeBytes
+        )
+      return HostDisplay(
+        chipAndSpace: chipAndFreeSpace,
+        chipAndFreeSpace: chipAndFreeSpace,
+        supported: false,
+        trappedContainer: TrappedContainerDisplay(
+          containerBytes: host.storage.containerCeilingBytes,
+          partitionBytes: host.storage.physicalStoreSizeBytes,
+          trappedBytes: host.storage.trappedContainerBytes,
+          containerFreeBytes: host.storage.containerFreeBytes,
+          notchBlockedByLowFreeSpace: notchBlockedByLowFreeSpace,
+          physicalStoreIdentifier: host.storage.physicalStoreIdentifier,
+          canRecoverViaRemoval: canRecoverViaRemoval,
+          topology: displayTopology
+        ),
+        powerButtonGuide: MacPowerButtonGuide(
+          deviceIdentifier: host.identity.deviceIdentifier, modelIdentifier: host.identity.model)
+      )
+
+    case .inspected(let host, let engine, let transcript, let engineFailure):
+      resetInspectionState(
+        host: host,
+        engine: engine,
+        transcript: transcript,
+        engineFailure: engineFailure
+      )
+
+      var unsupportedModel: UnsupportedModelDisplay?
+      let modelRefused = engine?.support == .unsupported
+      if modelRefused {
+        unsupportedModel = UnsupportedModelDisplay(
+          deviceIdentifier: host.identity.deviceIdentifier,
+          modelIdentifier: host.identity.model,
+          supportedDeviceIdentifiers: await supportedDeviceIdentifiers()
+        )
+      }
+
+      return display(
+        host: host, engine: engine, engineFailure: engineFailure,
+        unsupportedModel: unsupportedModel)
+    }
+  }
+
+  private func resetInspectionState(
+    host: AppleSiliconHostInspection? = nil,
+    engine: ValidatedEngineTranscript? = nil,
+    transcript: Data? = nil,
+    engineFailure: String? = nil
+  ) {
     lock.withLock {
       hostInspection = host
       engineInspection = engine
@@ -121,25 +241,10 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
       planReview = nil
       preparedPlan = nil
       planApproval = nil
+      reusableAssets = nil
       releaseConfiguration = nil
     }
     cancelPayloadPrefetch()
-
-    var unsupportedModel: UnsupportedModelDisplay?
-    let modelRefused =
-      AppleSiliconHostInspector.isExplicitlyUnsupported(host.identity.deviceIdentifier)
-      || engine?.support == .unsupported
-    if modelRefused {
-      unsupportedModel = UnsupportedModelDisplay(
-        deviceIdentifier: host.identity.deviceIdentifier,
-        modelIdentifier: host.identity.model,
-        supportedDeviceIdentifiers: await supportedDeviceIdentifiers()
-      )
-    }
-
-    return display(
-      host: host, engine: engine, engineFailure: engineFailure,
-      unsupportedModel: unsupportedModel)
   }
 
   /// The signed catalog's model list for the unsupported-Mac message. Any
@@ -279,13 +384,13 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
           collector.record(event)
         },
         previouslyPrepared: lock.withLock { reusableAssets },
-        includePayload: false
+        includePayload: false,
+        onCatalogValidated: { try catalogStore.store($0) }
       )
     lock.withLock {
       reusableAssets = release.assets
       selectedLane = channel.rawValue
     }
-    try catalogStore.store(release.assets.catalogIdentity)
     // The payload is pinned by the verified catalog and does not depend on the
     // plan, so it downloads while the engine checks the Mac and the owner picks
     // a size. The session cancels it if this preparation fails.
@@ -304,6 +409,12 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
       try AppleSiliconHostInspector().inspect()
     }.value
     guard freshHost.identity == host.identity else { throw InstallerAppError.hostChanged }
+    if freshHost.storage.trappedContainerBytes > 0 {
+      throw InstallerPlanPreparationError.trappedMacOSContainer(
+        partitionSizeBytes: freshHost.storage.physicalStoreSizeBytes,
+        containerCeilingBytes: freshHost.storage.containerCeilingBytes
+      )
+    }
     let stagedEngine = release.assets.engine
     let archive = try PinnedAsahiEngineArchive(
       fileURL: stagedEngine.fileURL,
@@ -410,7 +521,16 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
   }
 
   func probeHelperStatus() async -> HelperDisplay {
-    await InstallerHelperSetup.probeDisplay()
+    let observation = await StartupHelperWorkProbe(
+      submitter: InstallerHelperSetup.submitter
+    ).observeDetailed()
+    if let passive = StartupHelperWorkProbe.passiveHelperStatus(
+      observation: observation,
+      canInstall: InstallerHelperSetup.canInstall
+    ) {
+      return HelperDisplay(status: passive, canInstall: InstallerHelperSetup.canInstall)
+    }
+    return await InstallerHelperSetup.probeDisplay()
   }
 
   func ensureHelper(
@@ -541,6 +661,11 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
     }
 
     let coordinator = InstallerExecutionCoordinator()
+    let shrinkTracker = LiveInstallShrinkTracker()
+    let trackedJournal: @Sendable (Data) -> Void = { chunk in
+      shrinkTracker.consume(chunk)
+      journal(chunk)
+    }
     let progress: InstallerExecutionProgress
     do {
       switch operation {
@@ -551,7 +676,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
           configuration: configuration,
           handoffDirectory: handoffDirectory,
           machineOwnerAuthorization: authorization,
-          journalProgress: journal
+          journalProgress: trackedJournal
         )
       case .retryRecoveryAuthorization:
         progress = try await coordinator.retryRecoveryAuthorization(
@@ -560,7 +685,7 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
           configuration: configuration,
           handoffDirectory: handoffDirectory,
           machineOwnerAuthorization: authorization,
-          journalProgress: journal
+          journalProgress: trackedJournal
         )
       }
     } catch let EngineXPCSubmissionError.engineFailed(notice) {
@@ -580,8 +705,9 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable 
         encrypt: encryptLinuxDisk
       )
       if operation == .install {
-        InstallationTimingHistory.recordCompleted(
-          seconds: ProcessInfo.processInfo.systemUptime - executionStarted)
+        let elapsed = ProcessInfo.processInfo.systemUptime - executionStarted
+        let nonShrinkSeconds = max(0, elapsed - shrinkTracker.totalShrinkSeconds)
+        InstallationTimingHistory.recordCompleted(seconds: nonShrinkSeconds)
       }
     }
     return Self.completionDisplay(progress, installConf: installConf)
@@ -811,5 +937,23 @@ private final class StagingProgressCollector: @unchecked Sendable {
 
   func rows() -> [AssetProgressRow] {
     lock.withLock { AssetProgressRow.rows(from: latest) }
+  }
+}
+
+/// Measures monotonic APFS shrink duration from the live execution journal so
+/// `InstallationTimingHistory` records only non-shrink install seconds.
+private final class LiveInstallShrinkTracker: @unchecked Sendable {
+  private let lock = NSLock()
+  private var model = LiveInstallJournalModel()
+
+  func consume(_ chunk: Data) {
+    let monotonicNow = Date(timeIntervalSinceReferenceDate: ProcessInfo.processInfo.systemUptime)
+    lock.withLock {
+      model.consume(chunk, at: monotonicNow)
+    }
+  }
+
+  var totalShrinkSeconds: TimeInterval {
+    lock.withLock { model.totalShrinkSeconds }
   }
 }
