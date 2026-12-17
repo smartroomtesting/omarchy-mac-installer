@@ -191,10 +191,16 @@ fi
 # SMARTROOM_EDGE_BOOT_PACKAGES copies only our carried boot packages (aura,
 # linux-aurora, v4l2loopback-aurora) and ignores stale mesa-aurora/vulkan-aurora
 # archives so retired carries never shadow Omarchy's edge channel.
-mkdir -p "$t/pkgs/smartroom/pkgbuilds/aura" "$t/edge-boot"
+mkdir -p "$t/pkgs/smartroom/pkgbuilds/aura" \
+  "$t/pkgs/smartroom/pkgbuilds/linux-aurora" \
+  "$t/pkgs/smartroom/pkgbuilds/v4l2loopback-aurora" "$t/edge-boot"
 : >"$t/pkgs/smartroom/pkgbuilds/aura/PKGBUILD"
-gitc -C "$t/pkgs" add smartroom/pkgbuilds/aura/PKGBUILD
-gitc -C "$t/pkgs" commit -q -m "add aura marker for prebuilt boot test"
+: >"$t/pkgs/smartroom/pkgbuilds/linux-aurora/PKGBUILD"
+: >"$t/pkgs/smartroom/pkgbuilds/v4l2loopback-aurora/PKGBUILD"
+gitc -C "$t/pkgs" add smartroom/pkgbuilds/aura/PKGBUILD \
+  smartroom/pkgbuilds/linux-aurora/PKGBUILD \
+  smartroom/pkgbuilds/v4l2loopback-aurora/PKGBUILD
+gitc -C "$t/pkgs" commit -q -m "add aura, linux-aurora, and v4l2loopback-aurora markers for prebuilt boot test"
 for f in aura-1-1-aarch64.pkg.tar.zst linux-aurora-1-1-aarch64.pkg.tar.zst \
          linux-aurora-headers-1-1-aarch64.pkg.tar.zst v4l2loopback-aurora-1-1-aarch64.pkg.tar.xz \
          mesa-aurora-1-1-aarch64.pkg.tar.zst vulkan-aurora-1-1-aarch64.pkg.tar.zst; do
@@ -208,11 +214,30 @@ EOF
 chmod +x "$t/tree/smartroom/network-camera-check"
 if run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_BUILD_ARCH=aarch64 SMARTROOM_EDGE_BOOT_PACKAGES="$t/edge-boot" &&
   [[ -f $t/out/repo/aura-1-1-aarch64.pkg.tar.zst && -f $t/out/repo/linux-aurora-1-1-aarch64.pkg.tar.zst &&
-     -f $t/out/repo/v4l2loopback-aurora-1-1-aarch64.pkg.tar.xz &&
+     -f $t/out/repo/linux-aurora-headers-1-1-aarch64.pkg.tar.zst && -f $t/out/repo/v4l2loopback-aurora-1-1-aarch64.pkg.tar.xz &&
      ! -e $t/out/repo/mesa-aurora-1-1-aarch64.pkg.tar.zst && ! -e $t/out/repo/vulkan-aurora-1-1-aarch64.pkg.tar.zst ]]; then
   ok "SMARTROOM_EDGE_BOOT_PACKAGES copies only carried boot packages and ignores stale mesa/vulkan"
 else
   bad "SMARTROOM_EDGE_BOOT_PACKAGES copies only carried boot packages and ignores stale mesa/vulkan"
+  ls -la "$t/out/repo" 2>/dev/null || true
+  sed 's/^/# /' "$t/stdout" 2>/dev/null || true
+fi
+
+# When aura is no longer carried in pkgs and only linux-aurora + v4l2loopback-aurora
+# remain, SMARTROOM_EDGE_BOOT_PACKAGES copies linux-aurora* and v4l2loopback-aurora*
+# while ignoring stale aura, mesa-aurora, and vulkan-aurora archives.
+gitc -C "$t/pkgs" rm -rq smartroom/pkgbuilds/aura
+gitc -C "$t/pkgs" commit -q -m "drop aura from pkgs"
+if run SMARTROOM_FIRMWARE_REPO="$t/fw" SMARTROOM_BUILD_ARCH=aarch64 SMARTROOM_EDGE_BOOT_PACKAGES="$t/edge-boot" &&
+  [[ -f $t/out/repo/linux-aurora-1-1-aarch64.pkg.tar.zst &&
+     -f $t/out/repo/linux-aurora-headers-1-1-aarch64.pkg.tar.zst &&
+     -f $t/out/repo/v4l2loopback-aurora-1-1-aarch64.pkg.tar.xz &&
+     ! -e $t/out/repo/aura-1-1-aarch64.pkg.tar.zst &&
+     ! -e $t/out/repo/mesa-aurora-1-1-aarch64.pkg.tar.zst &&
+     ! -e $t/out/repo/vulkan-aurora-1-1-aarch64.pkg.tar.zst ]]; then
+  ok "SMARTROOM_EDGE_BOOT_PACKAGES ignores stale aura when only linux-aurora and v4l2loopback-aurora are carried"
+else
+  bad "SMARTROOM_EDGE_BOOT_PACKAGES ignores stale aura when only linux-aurora and v4l2loopback-aurora are carried"
   ls -la "$t/out/repo" 2>/dev/null || true
   sed 's/^/# /' "$t/stdout" 2>/dev/null || true
 fi
