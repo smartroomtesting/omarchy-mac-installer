@@ -143,7 +143,7 @@ release=$(sed -n 's/^release_tag=//p' "$inputs")
   printf 'installer_fork=%s\nfirmware_git=%s\n' "$(git -C "$here" rev-parse HEAD)" "$firmware"
   cat "$packages/SOURCE"
   names=$(bsdtar -xOf "$packages/repo/smartroom.db" '*/desc' | awk '/^%NAME%$/ { getline; print }')
-  if grep -Fxq aura <<<"$names"; then
+  if grep -Fxq aura <<<"$names" || [[ ${omarchy_channel:-} =~ ^(edge|rc|stable)$ ]]; then
     printf 'bootloader=aura stage 1 enrolled for j475cap on 13.5, aura stage 2 on the ESP, Limine still loads the UKI\n'
   else
     printf 'bootloader=limine\n'

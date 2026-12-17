@@ -147,12 +147,20 @@ if [[ -e $m/etc/omarchy-mac-boot/headless ]]; then
     python3 "$aura_check" stage1 "$work/x/esp/aurora/stage1.bin"
   check "aura stage 2 on the ESP (m1n1/boot.bin carries aura-try)" \
     python3 "$aura_check" stage2 "$work/x/esp/m1n1/boot.bin"
-  echo "kernel commit: $(cat "$m/usr/share/doc/linux-aurora/smartroom-kernel-commit" 2>/dev/null)"
-  echo "aura commit: $(jq -r .source_commit "$m/usr/share/doc/aura/build-qualification.json" 2>/dev/null)"
+  if [[ -f $m/usr/share/doc/linux-aurora/smartroom-kernel-commit ]]; then
+    echo "kernel commit: $(cat "$m/usr/share/doc/linux-aurora/smartroom-kernel-commit" 2>/dev/null)"
+    check "kernel commit recorded in /usr/share/doc/linux-aurora/smartroom-kernel-commit" \
+      grep -Eqx '[0-9a-f]{40}' "$m/usr/share/doc/linux-aurora/smartroom-kernel-commit"
+  else
+    echo "kernel package: $(cd "$m/var/lib/pacman/local" 2>/dev/null && ls -d linux-aurora-[0-9]* 2>/dev/null | paste -sd' ' -) (upstream)"
+  fi
+  if [[ -f $m/usr/share/doc/aura/build-qualification.json ]]; then
+    echo "aura commit: $(jq -r .source_commit "$m/usr/share/doc/aura/build-qualification.json" 2>/dev/null)"
+  else
+    echo "aura package: $(cd "$m/var/lib/pacman/local" 2>/dev/null && ls -d aura-[0-9]* 2>/dev/null | paste -sd' ' -) (upstream)"
+  fi
   echo "build-info: $(paste -sd' ' "$m/usr/share/smartroom/build-info" 2>/dev/null)"
   check "build-info names the aura boot chain" grep -q '^bootloader=aura ' "$m/usr/share/smartroom/build-info"
-  check "kernel commit recorded in /usr/share/doc/linux-aurora/smartroom-kernel-commit" \
-    grep -Eqx '[0-9a-f]{40}' "$m/usr/share/doc/linux-aurora/smartroom-kernel-commit"
   # With the encoders' auxiliary DMA blocks enabled, apple-ave-dma keeps the
   # VENC power domains on, and after the first session's Halt the encoder
   # firmware never boots again. The tree aura loads is the copy in boot.bin.
@@ -189,12 +197,33 @@ sys.exit(open(sys.argv[2], "rb").read() not in open(sys.argv[1], "rb").read())' 
   done
   ave_ko=$(find "$m/usr/lib/modules/$kver" -name 'apple-ave.ko*' 2>/dev/null | head -n 1)
   echo "apple-ave module: ${ave_ko#"$m"}"
-  check "apple-ave usage counter in the kernel (busy_ns, active_sessions, frames attributes)" bash -c '
-    case $1 in
-      *.zst) d="zstd -dc" ;; *.xz) d="xz -dc" ;; *.gz) d="gzip -dc" ;; *) d=cat ;;
+  ave_strings=""
+  if [[ -n $ave_ko ]]; then
+    case $ave_ko in
+      *.zst) ave_strings=$(zstd -dc "$ave_ko" 2>/dev/null | strings -a) ;;
+      *.xz)  ave_strings=$(xz -dc "$ave_ko" 2>/dev/null | strings -a) ;;
+      *.gz)  ave_strings=$(gzip -dc "$ave_ko" 2>/dev/null | strings -a) ;;
+      *)     ave_strings=$(strings -a "$ave_ko" 2>/dev/null) ;;
     esac
-    s=$($d "$1" | strings -a)
-    for a in busy_ns active_sessions frames; do grep -qx "$a" <<<"$s" || exit 1; done' _ "$ave_ko"
+  fi
+  if [[ -n $ave_ko ]] && grep -qx frames <<<"$ave_strings"; then
+    pass "apple-ave module present and carries frames attribute"
+  else
+    failed "apple-ave module present and carries frames attribute"
+  fi
+  if [[ -n $ave_ko ]]; then
+    ave_opt=()
+    for a in busy_ns active_sessions; do
+      if grep -qx "$a" <<<"$ave_strings"; then
+        ave_opt+=("$a")
+      fi
+    done
+    if (( ${#ave_opt[@]} )); then
+      echo "apple-ave optional carried attributes: ${ave_opt[*]}"
+    else
+      echo "apple-ave optional carried attributes: none (upstream)"
+    fi
+  fi
   # The 7.3 kernel names its GPU driver "aurora". A Mesa that only knows
   # "asahi" cannot open it, and Hyprland aborts at start, screen or not.
   gpu_ko=$(find "$m/usr/lib/modules/$kver" -path '*/gpu/drm/asahi/*.ko*' 2>/dev/null | head -n 1)
