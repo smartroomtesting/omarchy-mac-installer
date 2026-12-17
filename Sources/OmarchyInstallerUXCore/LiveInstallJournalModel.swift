@@ -32,6 +32,9 @@
     public private(set) var checkpoints = [ValidatedEngineCheckpoint]()
     public private(set) var completion: EngineCompletionOutcome?
     public private(set) var lastEventName: String?
+    public private(set) var planCandidateKind: String?
+    public private(set) var shrinkStartedAt: Date?
+    public private(set) var totalShrinkSeconds: TimeInterval = 0
     public private(set) var feed = [JournalFeedLine]()
 
     public init() {}
@@ -45,7 +48,7 @@
       return nil
     }
 
-    public mutating func consume(_ chunk: Data) {
+    public mutating func consume(_ chunk: Data, at now: Date = Date()) {
       guard !chunk.isEmpty else {
         return
       }
@@ -54,7 +57,7 @@
       } else {
         raw.append(chunk)
       }
-      revalidate()
+      revalidate(now: now)
     }
 
     public mutating func reset() {
@@ -63,7 +66,19 @@
       checkpoints = []
       completion = nil
       lastEventName = nil
+      planCandidateKind = nil
+      shrinkStartedAt = nil
+      totalShrinkSeconds = 0
       feed = []
+    }
+
+    /// True while a resize plan is actively shrinking macOS (`apfs_preparation_started`
+    /// emitted, `apfs-target-prepared` not yet reached, and no completion).
+    public var isShrinkingMacOS: Bool {
+      planCandidateKind == "resize"
+        && lastEventName == "apfs_preparation_started"
+        && !checkpoints.contains(where: { $0.identifier == "apfs-target-prepared" })
+        && completion == nil
     }
 
     public var stageFractions: [Double] {
@@ -92,7 +107,7 @@
       if let checkpointPhase {
         return PlainLanguage.installPhaseTitle(forPhase: checkpointPhase)
       }
-      return PlainLanguage.installVerifyingOwner
+      return PlainLanguage.installPhaseTitle(forPhase: "preflight")
     }
 
     public func display(startedAt: Date) -> InstallProgressDisplay {
@@ -101,11 +116,13 @@
         stageFractions: stageFractions,
         feed: feed,
         degraded: degraded,
-        startedAt: startedAt
+        startedAt: startedAt,
+        isShrinkingMacOS: isShrinkingMacOS,
+        shrinkStartedAt: shrinkStartedAt
       )
     }
 
-    private mutating func revalidate() {
+    private mutating func revalidate(now: Date) {
       guard raw.last == 0x0A else {
         degraded = true
         return
@@ -120,7 +137,16 @@
       degraded = false
       checkpoints = validated.checkpoints
       completion = validated.completion
+      planCandidateKind = validated.plan?.candidateKind
       rebuildFeed()
+      if isShrinkingMacOS {
+        if shrinkStartedAt == nil {
+          shrinkStartedAt = now
+        }
+      } else if let started = shrinkStartedAt {
+        totalShrinkSeconds += max(0, now.timeIntervalSince(started))
+        shrinkStartedAt = nil
+      }
     }
 
     private mutating func rebuildFeed() {

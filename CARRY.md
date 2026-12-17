@@ -5,16 +5,15 @@ is `/opt/smartroom/room-controller` (`smartroom-controller.service`). A
 release moves a package that already has the new name off the previous
 paths. `smartroom/main` is not the line rooms build from.
 
-`smartroom/edge` (this branch) is `smartroom/main` at `6681653` plus the edge
-boot chain (m1n1-aurora, kernel 7.2, the smartroom-3 image, then the edge
-boot chain). Do not merge this branch back into `smartroom/main`.
+`smartroom/edge` (this branch) is our active SmartRoom line on this fork
+(upstream `main` plus the SmartRoom carries below). Do not merge this branch
+back into `smartroom/main`.
 
 On this branch the SmartRoom image is built from the Omarchy **edge** channel,
-not stable. The channel's published edge database (2026-11-18) is still kernel
-7.2.11 and m1n1-aurora. Kernel 7.3 and aura-as-bootloader exist only on the
-draft pin omarchy-pkgs#3025 (`1102a177`, branch `pin/edgeB2`). This image
-therefore installs `aura` and `linux-aurora` from the signed SmartRoom repo,
-in place of the channel's `m1n1-aurora` and `linux-aurora`. The kernel
+not stable. Upstream's edge channel now moves to `aura` and `aurora-scripts`
+with format-3 inputs (`asahi-alarm` dropped); SmartRoom still installs its own
+`aura` and `linux-aurora` 7.3 packages from the signed SmartRoom repo so rooms
+get our carried encoder, sensor, display, and USB3 patches. The kernel
 package is smartroomtesting/linux `smartroom/edge-kernel-3` (7.3.0 plus the t6021
 encoder stack, the J475c SMC sensor tree, the apple-ave usage counter, and
 the J475c `dcpext2`/`dcpext3` three-display device-tree wiring;
@@ -66,8 +65,8 @@ server only with `--production`, which adds `SMARTROOM_PRODUCTION=1` to
 the `firstboot.env` it puts on the ESP (the firmware's first boot refuses
 production without it).
 
-The room browser on this branch is `chromium-smartroom` (Chromium 158 with
-direct V4L2 decode and encode), not `omarchy-chromium-bin`. It is built on a
+The room browser on this branch is `chromium-smartroom` (Chromium 159.0.8154.58
+with direct V4L2 decode and encode), not `omarchy-chromium-bin`. It is built on a
 Studio, not by `build-packages`: `room/prebuilt.sha256` pins the file,
 `SMARTROOM_ROOM_PACKAGES` names the directory it is in, and
 `smartroom/copy-prebuilt` copies it into the SmartRoom repo only if it
@@ -80,7 +79,7 @@ A SmartRoom build is a **release** unless it is built with `--dev`.
 --release-base URL` (defaults `YYYY.MM.DD-studio-<channel>` and the release base URL passed
 to `--release-base`, per install) records every installed package
 (name, version, file, sha256) and writes `OUT/release/V`: those archives,
-each with its publisher's signature (Arch Linux ARM, Asahi ALARM, Omarchy,
+each with its publisher's signature (Arch Linux ARM, Omarchy,
 or the SmartRoom key for our own), a `[smartroom-release]` database,
 `PACKAGES` and `RELEASE`. The database, `PACKAGES` and `RELEASE` are signed
 on the build host by `release_signer` in `build-mac-image`: the container
@@ -101,9 +100,9 @@ repositories. Every SmartRoom image's `pacman.conf` requires a trusted
 signature on every package, local files included
 (`release_repo.py require-signatures`); databases stay `DatabaseOptional`
 on a dev image, because Arch and Omarchy sign none, and the build pins them
-by sha256. The build's own Asahi keyring bootstrap no longer installs with
-`LocalFileSigLevel = Never`: it trusts the key from the sha256-pinned
-archive by fingerprint and pacman checks the archive's own signature.
+by sha256. Format-3 `mac-image-inputs` dropped the `asahi-alarm` repository and
+`asahi-alarm-keyring` bootstrap completely; `prepare_toolchain` trusts the
+Omarchy repository key and SmartRoom package key by fingerprint.
 `smartroom/test/release-test.sh`, `signatures-test.sh` and
 `image-builder/test/test_release_repo.py` cover it.
 
@@ -149,8 +148,9 @@ list and the room's own files.
 
 | | |
 | --- | --- |
-| Base commit | `c07e54c2134a8ec1415e7e2b917589ae1d3d7dc9` (omacom main, "Merge pull request #190 … pins/app-2.3.16"). Its `image-builder/` is byte-identical to `ddea08e4`, which built the published stable image `omarchy-mac-4.5.0-r2-2026.11.05`. |
-| Channel | stable, `v4.5.0` (`pkgs.omarchy.org/stable`, `arm-stable-mirror.omarchy.org`) |
+| Base commit | `2ef0102131b4660d527839530da933a5e423a496` (omacom/omarchy-mac-installer main, "Fix free-space KeyError('disk0') after stub creation and clean up bare stubs (#317)") |
+| Last sync | 2026-12-17 (from `c07e54c`, 226 commits: format-3 `mac-image-inputs` dropping `asahi-alarm`, `aurora-scripts` / `aura` edge boot loader support, M4/M5 Mach-O Stage 1 and confined Stage 2 payloads, Recovery 2.4.2 native polish and paired-1TR Options flow, Engine 0.9.2). |
+| Channel | edge (`pkgs.omarchy.org/edge`, `arm-edge-mirror.omarchy.org`) |
 
 ## Carried patches
 
@@ -160,7 +160,7 @@ list and the room's own files.
 | 2 | `image-builder`: `build-mac-image --smartroom DIR` (one profile switch; every hunk is `profile == smartroom`), plus `mac-image-check payload --os-name` and the `smartroom` profile, `finalize-root --headless`, `package_record.py --local-repository/--not-installed` | Builds the headless image from the same stable channel record as Omarchy's: no `omarchy`/`omarchy-settings`/desktop lists; our `omarchy-mac-boot` and `smartroom-omarchy-helpers` from a signed local repo; `omarchy-apply-system` replaced by the two runtime steps the boot chain needs (`install/config/snapper.sh`, the hardware deferral with `platform-setup.sh`, both the runtime's own code); no owner provisioning, Plymouth splash or display manager; the room layer runs as `setup/run` before the initramfs; the picker/stub/Limine name is "SmartRoom Firmware"; the ESP carries `omarchy/install.conf` `encrypt=0`; `/etc/limine-entry-tool.d/zz-smartroomcontroller-firmware.conf` sets `ENABLE_VERIFICATION=no` (limine-entry-tool loads that directory after `/etc/limine-entry-tool.conf`, which ships `yes`, and before `/etc/default/limine`), so `limine.conf` has no file checksums. It cannot live in `/etc/default/limine`: first boot's `limine-boot.sh` rewrites that file and keeps only `TARGET_OS_NAME`. `GRUB_CMDLINE_LINUX_DEFAULT` gains `panic=10` (reboot 10s after a kernel panic); `grub-console.sh` rewrites `GRUB_CMDLINE_LINUX` only, and `omarchy-mac-limine-cmdline` copies the default line into the UKI command line, including when first boot derives it again (on 2026-11-18 the Studio's kernel file changed after its checksum was written, and Limine 12.9.3 stopped at "Press Y to continue" with no screen or keyboard: `uri_hash_mismatch()` waits for a key when `hash_mismatch_panic: no` and panics to a prompt when `yes`). The setup tree is handed to root (`chown -R 0:0`) as it enters the image root: it comes from the host's build user (uid 1000, which is the room's own user in the image). The Omarchy release inspection (which holds the desktop runtime) is skipped for this profile; `smartroom/desk-check` and omarchy-mac-boot's own `omarchy-apple-silicon-boot-check` check the boot chain instead. The stock build is unchanged (the builder's own `image-builder/test/all` passes). **Never wait at boot:** `GRUB_CMDLINE_LINUX_DEFAULT` also gains `oops=panic softlockup_panic=1 systemd.watchdog_sec=30 fsck.repair=preen usbcore.autosuspend=-1` (the list is the firmware's `smartroom_boot_safety_cmdline`; `zero-touch-boot-test.sh` compares them; `usbcore` is built into `linux-aurora`, so only the command line turns USB autosuspend off), and `force_zero_wait` sets `timeout: 0` in the ESP `limine.conf` right after the Limine activation and refuses a file checksum, so no menu can wait for a key (Omarchy's template says `timeout: 1`). `smartroom/room/overlay-exclude` now supports `!path` (re-include; last match wins) and puts back the panic/watchdog sysctls, the systemd watchdog drop-in and the mkinitcpio safety-hook drop-in; the integrity check, `smartroom-rollback` and their units come with the overlay. `desk-check` checks all of it. | Partly: "build-mac-image: a headless profile without the desktop runtime" could be offered to omacom as a draft once rooms prove it | omacom ships a headless profile |
 | 3 | `smartroom/`: `room/` (package list, Apple-list drops, overlay exclusions, the AQC113 wired profile, `setup-run`), the update and rollback wiring (`smartroom-release` in `room/packages`, the Room Controller's helper pin and the release keyring written by `setup-run`, the retired Mini snapshot and update tools and `btrfs-lib.sh` in `room/overlay-exclude`, `desk-check` assertions, `test/release-wiring-test.sh`), `build-packages`, `build-image`, `desk-check`, `release-pack`, `ac-power-check`, `hardware/` (the Studio cold-boot helpers), `recovery-branding`, `mac/engine-install`, `mac/remove-firmware`, `mac/smartroom-boot-os`, `mac/install-onto-existing-stub`, `mac/build-recovery-app`, `test/` (+ `docs/`, among them `install-zoom-room.md`, `cold-boot-checks.md` and `recovery-app.md`) | Our Apple Silicon layer and tooling only; nothing upstream reads it. Intel T2 Mac mini (`Macmini8,1`, `x86_64`) dual-boot and install scripts live in `smartroomtesting/smartroomcontrollerfirmware` under `mini-install/` | No (ours) | Never |
 | 4 | `Recovery/`: SmartRoom Firmware branding of the native Recovery app that 1TR runs ("Finish setup"). Three new files: `Sources/SmartRoomBrand.swift` (every shown name), `Sources/SmartRoomWordmark.swift` (the banner, same 400 × 94 frame), `Sources/SmartRoomSnapshots.swift` (preview builds only: `--smartroom-snapshots DIR` saves every screen). One-line hunks: the shown strings in `main.swift`, `InstallerView.swift`, `EnrollmentGate.swift`, `AuthorizationPrompt.swift`, `RecoveryActions.swift`, `RecoveryOwner.swift`, `Account/RecoveryAccountCore.swift` (the recovery account's full name), the preview hook in `main.swift`; `CFBundleName` in `build-app.sh` and `Resources/en.lproj/InfoPlist.strings`; `build-app.sh` puts the MIT `LICENSE` in the bundle; `test-all.sh` compiles `SmartRoomBrand.swift` into each fixture; `Tests/AuthorizationPromptCheck.swift` expects the new prompt. Layout, sizes, colours and flow are upstream's. | Techs installing a room see this app in 1TR (and hear it with VoiceOver); it must say SmartRoom Firmware, not Omarchy. Kept on purpose, because the pinned Engine (`omarchy_recovery.validate_source`), the image builder (`recovery_app.py`) and the stub layout match on them and none is drawn: the bundle `<INSTALLER_RECOVERY_APP_NAME>.app`, its `CFBundleDisplayName` (Engine contract, see [recovery-app.md](smartroom/docs/recovery-app.md#what-still-says-omarchy)), the executable `OmarchyRecovery`, the bundle identifier, `OmarchyRecoveryBuildMode`, the `Omarchy*` type names and the `Aurora/`/`omarchy-*` paths. | Partly: "make the Recovery app's product name a build setting" (one constant, and the Engine reading the display name from the manifest instead of a literal) | omacom makes the Recovery app's name configurable |
-| 5 | Fork CI, entrypoints and lints: `bin/test-ci.sh`, `test/workflows.sh`, `.github/workflows/check.yml`, `workflow_dispatch`-only conversion of inherited `.github/workflows/*.yml`, `ai-attribution-allow.txt`, `legacy-aliases.txt`, and SmartRoom headers in `README.md`/`AGENTS.md` | One Linux test entrypoint (`bin/test-ci.sh`), manual-only Actions safety (`test/workflows.sh`), and tree-wide attribution and legacy-name hygiene | No (ours) | Never |
+| 5 | Fork CI, entrypoints and lints: `bin/test-ci.sh`, `test/workflows.sh`, `.github/workflows/check.yml`, PR test/gate workflows `check-tests.yml` and `check-tests-required.yml`, `workflow_dispatch`-only conversion of inherited `.github/workflows/*.yml` (including `release-dispatch.yml`), `ai-attribution-allow.txt`, `legacy-aliases.txt`, and SmartRoom headers in `README.md`/`AGENTS.md` | One Linux test entrypoint (`bin/test-ci.sh`), manual-only inherited Actions safety (`test/workflows.sh`), and tree-wide attribution and legacy-name hygiene | No (ours) | Never |
 
 ### Studio updates (smartroom-release)
 
@@ -218,7 +218,7 @@ is overwritten. Our room files that replace someone else's:
   (identical), `/etc/vconsole.conf` (`KEYMAP=us`, the builder's has the same
   keymap plus XKB lines), `/etc/localtime` (UTC, the room timezone default).
 
-Two of Omarchy's *settings* are set by the image instead of the installer
+Four of Omarchy's *settings* are set by the image instead of the installer
 app: `TARGET_OS_NAME` in `/etc/default/limine` (kept by our omarchy-mac-boot
 patch), `ENABLE_VERIFICATION=no` in
 `/etc/limine-entry-tool.d/zz-smartroomcontroller-firmware.conf` (the file first boot
@@ -255,7 +255,7 @@ for another kernel, and `desk-check` fail on an image without the module, its
 makes `desk-check` fail if the unit, its Studio-only condition or the kernel's
 `macsmc-reboot` `ac_power_mode` switch is missing from an image. `mac/engine-install`
 runs `pmset -a autorestart 1` at install (not on `--retry` or a dry run) and
-says whether it read back. A T2 Mac mini cannot be set from Linux; `mac/mini-install` runs the
+says whether it read back. A T2 Mac mini cannot be set from Linux; the firmware repo's `mini-install/` runs the
 same `pmset` before it touches the disk and, unlike the Studio's installer,
 refuses to go on if the setting does not read back as 1 (a mini has no
 Linux-side fallback). A real power cut is still untested. That procedure is not in this repository.

@@ -55,7 +55,8 @@
         ),
       ]
       let issues: [EnrollmentGateIssue] = [
-        .notRecovery, .rootRequired, .wrongPair, .powerButtonRequired, .cannotVerify,
+        .notRecovery, .rootRequired, .wrongPair, .powerButtonRequired, .optionsRecoveryRequired,
+        .cannotVerify,
       ]
       for (index, issue) in issues.enumerated() {
         list.append(

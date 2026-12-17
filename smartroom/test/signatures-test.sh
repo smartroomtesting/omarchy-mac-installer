@@ -14,9 +14,11 @@ found=$(cd "$repo" && grep -rnE '(SigLevel|LocalFileSigLevel|RemoteFileSigLevel)
 [[ -z $found ]] || bad "a configuration accepts packages without a trusted signature:"$'\n'"$found"
 ! grep -q 'LocalFileSigLevel = Never' "$builder" || bad "the build installs no local file unsigned"
 toolchain=$(sed -n '/^prepare_toolchain()/,/^}/p' "$builder")
-grep -q '"$(field asahi_alarm_server)/$ASAHI_KEYRING_FILE.sig"' <<<"$toolchain" || bad "the Asahi keyring's signature is fetched"
-grep -q 'trust_key "$work/asahi-alarm.gpg" "$ASAHI_KEY"' <<<"$toolchain" || bad "the Asahi key is trusted by fingerprint"
-grep -q '\[\[ $(sha256_of "$work/$ASAHI_KEYRING_FILE") == "$ASAHI_KEYRING_SHA256" \]\]' <<<"$toolchain" || bad "the Asahi keyring stays pinned"
+! grep -q 'asahi-alarm-keyring' <<<"$toolchain" || bad "format-3 toolchain must not bootstrap dropped asahi-alarm-keyring"
+grep -q 'trust_key "$ROOT/builder/keys/omarchy-repository.gpg" "$OMARCHY_REPOSITORY_KEY"' <<<"$toolchain" ||
+  bad "the Omarchy repository key is trusted by fingerprint"
+grep -q 'trust_key "$smartroom_dir/key.asc"' <<<"$toolchain" ||
+  bad "the SmartRoom package key is trusted by fingerprint"
 installed=$(sed -n '/^write_installed_config()/,/^}/p' "$builder")
 grep -q 'release_repo.py" require-signatures' <<<"$installed" || bad "a SmartRoom dev image requires every package signature"
 echo "ok - no builder or SmartRoom pacman configuration accepts an unsigned or untrusted package"

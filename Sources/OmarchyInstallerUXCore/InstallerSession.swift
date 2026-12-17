@@ -90,8 +90,16 @@
     /// An installation waiting for its Recovery step can still be removed:
     /// that is the one the person may want gone. So can one whose run failed
     /// after it changed the disk; the plan itself still can't run again.
+    /// While startup is paused for active background work or an unverified
+    /// helper/resize state, Remove Omarchy stays disabled.
     public var canOpenRemoval: Bool {
-      (canInspect || failedRunMayBeRemoved) && !isEditingSize && credentialSheet.context == nil
+      if case .unsupported(let failure) = phase,
+        failure.device?.activeWork != nil || failure.device?.workStateUnknown == true
+      {
+        return false
+      }
+      return (canInspect || failedRunMayBeRemoved) && !isEditingSize
+        && credentialSheet.context == nil
     }
     private var failedRunMayBeRemoved: Bool {
       guard case .failed = phase, engineExitedAfterStarting else { return false }
@@ -252,7 +260,16 @@
       do {
         let host = try await environment.inspect()
         recoveryAccount = nil
-        if !host.existingInstalls.isEmpty {
+        if let activeWork = host.activeWork {
+          phase = .unsupported(PlainLanguage.activeWork(activeWork).on(host))
+        } else if host.workStateUnknownReason == .resizeProbeFailed {
+          phase = .unsupported(PlainLanguage.resizeStatusUnknown.on(host))
+        } else if host.workStateUnknown {
+          phase = .unsupported(PlainLanguage.workStateUnknown.on(host))
+        } else if let trapped = host.trappedContainer {
+          lastHost = host
+          phase = .unsupported(PlainLanguage.trappedContainer(trapped).on(host))
+        } else if !host.existingInstalls.isEmpty {
           // Refuse before anything is fetched: no catalog, no download.
           lastHost = host
           phase = .existingInstallRefused(host: host)
@@ -666,7 +683,7 @@
         return
       }
       retrySheet = .hidden
-      phase = .installing(journal.display(startedAt: installStartedAt))
+      phase = .installing(installProgressDisplay())
     }
 
     private func handleExecutionFailure(
@@ -888,7 +905,25 @@
         return
       }
       journal.consume(chunk)
-      phase = .installing(journal.display(startedAt: installStartedAt))
+      phase = .installing(installProgressDisplay())
+    }
+
+    private func installProgressDisplay() -> InstallProgressDisplay {
+      let base = journal.display(startedAt: installStartedAt)
+      guard isSimulation, base.isShrinkingMacOS, let simulated = environment.simulatedShrinkDisplay
+      else {
+        return base
+      }
+      return InstallProgressDisplay(
+        phaseTitle: base.phaseTitle,
+        stageFractions: base.stageFractions,
+        feed: base.feed,
+        degraded: base.degraded,
+        startedAt: base.startedAt,
+        isShrinkingMacOS: base.isShrinkingMacOS,
+        shrinkStartedAt: base.shrinkStartedAt?.addingTimeInterval(-simulated.initialElapsed),
+        simulatedShrinkDisplay: simulated
+      )
     }
 
     private var approvedPlan: PlanDisplay? {

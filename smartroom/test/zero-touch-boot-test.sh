@@ -81,7 +81,7 @@ if [[ -d $root/limine-entry-tool.d ]]; then
   done
 fi
 take "$TEST_LIMINE_DEFAULT"
-cmdline=$(sed -n 's/^KERNEL_CMDLINE\[default\]="\(.*\)"$/\1/p' "$TEST_LIMINE_DEFAULT")
+cmdline=$(sed -n 's/^KERNEL_CMDLINE\[default\]+\{0,1\}="\(.*\)"$/\1/p' "$TEST_LIMINE_DEFAULT")
 path='boot():/EFI/Linux/omarchy_linux-aurora.efi'
 if [[ $verify == yes ]]; then
   hash=$(printf '%128s' '')
@@ -146,6 +146,9 @@ leaf() {
 }
 PATH="$stub:$PATH" TEST_CALLS="$calls" OMARCHY_GRUB_DEFAULT="$etc/grub" \
   OMARCHY_GRUB_CONSOLE_PENDING="$test_tmp/no-such-pending" \
+  OMARCHY_GRUB_PROBE=omarchy-test-absent-grub-probe \
+  OMARCHY_MAC_HEADLESS_MARKER="$test_tmp/not-headless" \
+  OMARCHY_DEVICE_TREE_COMPATIBLE="$test_tmp/no-compatible" \
   bash -c 'source "$1"' _ "$boot/setup/grub-console.sh" || fail "grub-console.sh failed"
 grep -Eq '^GRUB_CMDLINE_LINUX_DEFAULT="(.*[[:space:]])?panic=10([[:space:]].*)?"$' "$etc/grub" ||
   fail "grub-console.sh rewrote away panic=10 ($(cat "$etc/grub"))"
@@ -160,7 +163,7 @@ cmp -s "$etc/limine-entry-tool.d/zz-smartroomcontroller-firmware.conf" "$test_tm
 ! grep -q '^ENABLE_VERIFICATION=' "$etc/limine" ||
   fail "first boot put ENABLE_VERIFICATION back into /etc/default/limine"
 grep -qx 'TARGET_OS_NAME="SmartRoom Firmware"' "$etc/limine" || fail "the OS name was lost"
-grep -Eq 'KERNEL_CMDLINE\[default\]="[^"]*panic=10"' "$etc/limine" ||
+grep -Eq 'KERNEL_CMDLINE\[default\]\+?="[^"]*panic=10"' "$etc/limine" ||
   fail "the derived UKI command line lost panic=10 ($(grep KERNEL_CMDLINE "$etc/limine"))"
 ! grep -qE '^ *[a-z_]*path: .*#[0-9a-f]{128}' "$esp/limine.conf" ||
   fail "first boot added a checksum to limine.conf"

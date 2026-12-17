@@ -31,6 +31,7 @@ BRANDED = re.compile(r"omarchy|aurora", re.I)
 # domains or the launch contract. Each must match one of these in full.
 INTERNAL_LITERALS = [
     r"/Volumes/Omarchy",  # the preview build's stand-in target volume
+    r"AURORA-S1-(CFG|KEY)01\\0",  # Aura Stage 1 binary config/key magic headers
     r"Aurora/Recovery/[A-Za-z/._-]*",
     r"private/var/db/omarchy-recovery-account/[A-Za-z/._-]*(\\\(UUID\(\)\.uuidString\))?",
     r"AuroraInstallerLog",
@@ -99,7 +100,15 @@ def source(repo):
     if "SmartRoomWordmark(frame:" not in view or "OmarchyWordmark(" in view:
         problems.append("Recovery/Sources/InstallerView.swift: the banner is not SmartRoomWordmark")
     files = sorted(recovery.glob("Sources/**/*.swift")) + sorted(recovery.glob("Native/*.[ch]"))
-    allowed = [re.compile(p) for p in INTERNAL_LITERALS + [re.escape(contract + ".app")]]
+    bundle_re = re.escape(contract + ".app")
+    allowed = [
+        re.compile(p)
+        for p in INTERNAL_LITERALS
+        + [
+            bundle_re,
+            r"'?(\./|\$root/|\\\(volumePath\)/)" + bundle_re + r"/Contents/MacOS/OmarchyRecovery'?",
+        ]
+    ]
     scanned = 0
     for path in files:
         if path.name == "OmarchyWordmark.swift":  # upstream's banner, no longer used
@@ -153,6 +162,7 @@ def app(target):
     if names["appName"].encode() not in files.get(executable, b""):
         problems.append(f"{bundle}: {executable} does not contain {names['appName']!r} (not the SmartRoom build)")
     allowed_runs = {bundle, "/Volumes/Omarchy"}
+    bundle_exec = bundle + "/Contents/MacOS/OmarchyRecovery"
     for name, data in files.items():
         if name in ("Contents/Info.plist", strings_name):
             continue
@@ -161,7 +171,9 @@ def app(target):
                 for match in BARE.finditer(part):
                     rest = part[match.start():]
                     if (part.strip() in allowed_runs or rest.startswith("Aurora/Recovery/")
-                            or "# Aurora Recovery command" in part):
+                            or "# Aurora Recovery command" in part
+                            or bundle_exec in part
+                            or rest.startswith(("AURORA-S1-CFG01", "AURORA-S1-KEY01"))):
                         continue
                     problems.append(f"{bundle}/{name}: {part.strip()[:160]!r}")
                     break
