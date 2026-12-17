@@ -3,9 +3,10 @@
 # copies each from SMARTROOM_ROOM_PACKAGES only if it matches, and signs it
 # with the SmartRoom package key like the packages it builds.
 #
-# chromium-smartroom 158.0.8127.36-3: Arch Linux ARM's Chromium with direct
-# V4L2 decode and encode, built on a Mac Studio from the recipe in
+# chromium-smartroom 159.0.8154.58-1: Omarchy stable Chromium with direct
+# V4L2 decode and encode, Debian Bullseye arm64 sysroot, and bundled libraries,
+# built on home-studio-heavy from the recipe in
 # smartroomtesting/omarchy-mac-pkgs smartroom/pkgbuilds/chromium-smartroom (PKGBUILD,
 # sr-*.patch, and BUILT, which names this file and its sha256). It conflicts
 # with omarchy-chromium-bin and provides chromium and /usr/bin/chromium.
-614a39d897240f3d94bd42667638e986d8253708eb44daf8c7d55483a4c2f680  chromium-smartroom-158.0.8127.36-3-aarch64.pkg.tar.xz
+5ee0e93a5a19109f90d7941a4e335068c27b0fffee84b348b7f77c98382459da  chromium-smartroom-159.0.8154.58-1-aarch64.pkg.tar.xz
