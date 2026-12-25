@@ -1,13 +1,16 @@
 #!/bin/bash
-# The room's network camera (one v4l2loopback device the Room Controller feeds
-# from an RTSP camera, Chromium lists it as a webcam): what a release must carry.
+# The room's virtual cameras (v4l2loopback devices the Room Controller feeds
+# from an RTSP camera and document camera, Chromium lists them as webcams):
+# what a release must carry.
 #   smartroom/network-camera-check repo DIR        packages build-packages wrote
 #   smartroom/network-camera-check root ROOT KVER  an image root (desk-check)
 # repo: v4l2loopback-aurora is there, built for the linux-aurora beside it
 # (its depends names that exact version).
 # root: the package is installed, its module is under KVER with KVER's vermagic
 # and in modules.dep, the firmware's modprobe and modules-load drop-ins are there
-# (root's, 0644, devices=1 video_nr=30 card_label="Network camera"
+# (root's, 0644, either the current 2-device line devices=2 video_nr=30,31
+# card_label="Network camera,Document camera" exclusive_caps=1,1 or the legacy
+# 1-device line devices=1 video_nr=30 card_label="Network camera"
 # exclusive_caps=1), no other drop-in sets v4l2loopback options, and the Room
 # Controller user is in the video group (udev makes video4linux nodes root:video 0660).
 # Prints PASS/FAIL lines; exits non-zero on any FAIL.
@@ -67,9 +70,11 @@ case ${1:-} in
     conf=$m/etc/modprobe.d/smartroom-network-camera.conf
     load=$m/etc/modules-load.d/smartroom-network-camera.conf
     options=$(grep -E '^[[:space:]]*options[[:space:]]+v4l2loopback[[:space:]]' "$conf" 2>/dev/null)
-    for word in devices=1 video_nr=30 'card_label="Network camera"' exclusive_caps=1; do
-      check "network camera: modprobe drop-in sets $word" bash -c '[[ " $1 " == *" $2 "* ]]' _ "$options" "$word"
-    done
+    opt_lines=$(grep -cE '^[[:space:]]*options[[:space:]]+v4l2loopback[[:space:]]' "$conf" 2>/dev/null || true)
+    want_dual='options v4l2loopback devices=2 video_nr=30,31 card_label="Network camera,Document camera" exclusive_caps=1,1'
+    want_single='options v4l2loopback devices=1 video_nr=30 card_label="Network camera" exclusive_caps=1'
+    check 'network camera: modprobe drop-in sets valid v4l2loopback options (/dev/video30,31 or legacy /dev/video30)' \
+      bash -c '[[ $1 -eq 1 && ( $2 == "$3" || $2 == "$4" ) ]]' _ "${opt_lines:-0}" "$options" "$want_dual" "$want_single"
     check "network camera: modules-load drop-in loads v4l2loopback at boot" grep -qx 'v4l2loopback' "$load"
     for f in "$conf" "$load"; do
       check "network camera: ${f#"$m"} is root's, 0644" test "$(stat -c '%u:%g %a' "$f" 2>/dev/null)" = "0:0 644"
@@ -77,7 +82,7 @@ case ${1:-} in
     others=$(grep -lE '^[[:space:]]*options[[:space:]]+v4l2loopback([[:space:]]|$)' \
       "$m"/etc/modprobe.d/*.conf "$m"/usr/lib/modprobe.d/*.conf 2>/dev/null | grep -vxF "$conf")
     check "network camera: no other modprobe drop-in sets v4l2loopback options${others:+ (${others//"$m"/})}" test -z "$others"
-    check "network camera: $user is in the video group (writes /dev/video30)" \
+    check "network camera: $user is in the video group (writes /dev/video30, /dev/video31)" \
       awk -F: -v u="$user" '$1 == "video" { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) f = 1 } END { exit !f }' "$m/etc/group"
     ;;
   *) usage ;;

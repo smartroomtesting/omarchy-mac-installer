@@ -48,7 +48,7 @@ mkroot() { # DIR : a root that passes
     "$r/usr/lib/modules/$kver/extra" "$r/etc/modprobe.d" "$r/etc/modules-load.d" "$r/usr/lib/modprobe.d"
   printf 'x\0vermagic=%s SMP preempt mod_unload aarch64\0name=v4l2loopback\0' "$kver" >"$r/usr/lib/modules/$kver/extra/v4l2loopback.ko"
   printf 'extra/v4l2loopback.ko: kernel/drivers/media/common/videobuf2/videobuf2-common.ko\n' >"$r/usr/lib/modules/$kver/modules.dep"
-  printf '# network camera\noptions v4l2loopback devices=1 video_nr=30 card_label="Network camera" exclusive_caps=1\n' \
+  printf '# network camera\noptions v4l2loopback devices=2 video_nr=30,31 card_label="Network camera,Document camera" exclusive_caps=1,1\n' \
     >"$r/etc/modprobe.d/smartroom-network-camera.conf"
   printf '# network camera\nv4l2loopback\n' >"$r/etc/modules-load.d/smartroom-network-camera.conf"
   printf 'options brcmfmac roamoff=1\n' >"$r/etc/modprobe.d/brcmfmac.conf"
@@ -58,14 +58,28 @@ mkroot() { # DIR : a root that passes
 if (( EUID == 0 )); then owned=1; else owned=0; fi
 mkroot "$t/good"
 if (( owned )); then
-  expect pass "a root with the package, module, drop-ins and video group passes" root "$t/good" "$kver"
+  expect pass "a root with the 2-device package, module, drop-ins and video group passes" root "$t/good" "$kver"
 else
   # Unprivileged: the fixture files are the tester's, so only the owner lines fail.
   bash "$check" root "$t/good" "$kver" >"$t/out" 2>&1 || true
   if [[ $(grep -c '^FAIL' "$t/out") == 2 && $(grep '^FAIL' "$t/out" | grep -vc "is root's, 0644") == 0 ]]; then
-    ok "a root with the package, module, drop-ins and video group passes (but for the owner, not root here)"
+    ok "a root with the 2-device package, module, drop-ins and video group passes (but for the owner, not root here)"
   else
-    bad "the good root: $(grep FAIL "$t/out")"
+    bad "the good 2-device root: $(grep FAIL "$t/out")"
+  fi
+fi
+mkroot "$t/legacy"
+printf '# network camera\noptions v4l2loopback devices=1 video_nr=30 card_label="Network camera" exclusive_caps=1\n' \
+  >"$t/legacy/etc/modprobe.d/smartroom-network-camera.conf"
+chmod 0644 "$t/legacy/etc/modprobe.d/smartroom-network-camera.conf"
+if (( owned )); then
+  expect pass "a root with the legacy 1-device drop-in passes" root "$t/legacy" "$kver"
+else
+  bash "$check" root "$t/legacy" "$kver" >"$t/out" 2>&1 || true
+  if [[ $(grep -c '^FAIL' "$t/out") == 2 && $(grep '^FAIL' "$t/out" | grep -vc "is root's, 0644") == 0 ]]; then
+    ok "a root with the legacy 1-device drop-in passes (but for the owner, not root here)"
+  else
+    bad "the legacy 1-device root: $(grep FAIL "$t/out")"
   fi
 fi
 case_root() { # NAME WHAT EDIT
@@ -80,9 +94,14 @@ case_root otherk "a module for another kernel fails" \
   "printf 'x\0vermagic=7.3.0-0sredge3-1-ARCH SMP preempt mod_unload aarch64\0' >usr/lib/modules/$kver/extra/v4l2loopback.ko"
 case_root nodep "a module depmod did not list fails" ": >usr/lib/modules/$kver/modules.dep"
 case_root noconf "the modprobe drop-in missing fails" 'rm etc/modprobe.d/smartroom-network-camera.conf'
-case_root nr "another video_nr fails" "sed -i 's/video_nr=30/video_nr=20/' etc/modprobe.d/smartroom-network-camera.conf"
+case_root nr "another video_nr fails" "sed -i 's/video_nr=30,31/video_nr=20,31/' etc/modprobe.d/smartroom-network-camera.conf"
 case_root label "another label fails" "sed -i 's/Network camera/Camera/' etc/modprobe.d/smartroom-network-camera.conf"
-case_root caps "exclusive_caps off fails" "sed -i 's/exclusive_caps=1/exclusive_caps=0/' etc/modprobe.d/smartroom-network-camera.conf"
+case_root doclabel "another second label fails" "sed -i 's/Document camera/Doc/' etc/modprobe.d/smartroom-network-camera.conf"
+case_root caps "exclusive_caps off fails" "sed -i 's/exclusive_caps=1,1/exclusive_caps=1,0/' etc/modprobe.d/smartroom-network-camera.conf"
+case_root mismatch "mismatched devices=2 with single video_nr=30 fails" \
+  "printf 'options v4l2loopback devices=2 video_nr=30 card_label=\"Network camera\" exclusive_caps=1\n' >etc/modprobe.d/smartroom-network-camera.conf"
+case_root dupopt "duplicate options v4l2loopback lines fail" \
+  "printf 'options v4l2loopback devices=1 video_nr=30 card_label=\"Network camera\" exclusive_caps=1\n' >>etc/modprobe.d/smartroom-network-camera.conf"
 case_root noload "the modules-load drop-in missing fails" 'rm etc/modules-load.d/smartroom-network-camera.conf'
 case_root override "a later drop-in that sets v4l2loopback options fails" \
   "printf 'options v4l2loopback devices=4 video_nr=20,21,22,23\n' >etc/modprobe.d/smartroom-qa-v4l2loopback.conf"

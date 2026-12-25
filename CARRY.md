@@ -240,10 +240,11 @@ checks: `smartroom/docs/cold-boot-checks.md`.
 GPU driver and `asahi`); `desk-check` still fails on an image whose Mesa does
 not open `aurora`.
 
-`v4l2loopback-aurora` (pkgs `smartroom/pkgbuilds/v4l2loopback-aurora`) is the
-room's network camera: one loopback device, `/dev/video30` "Network camera",
-that the Room Controller feeds from an RTSP camera and Chromium lists as a
-webcam (the firmware's `etc/modprobe.d/smartroom-network-camera.conf`). It is
+`v4l2loopback-aurora` (pkgs `smartroom/pkgbuilds/v4l2loopback-aurora`) provides
+the room's virtual cameras: `/dev/video30` "Network camera" (RTSP camera) and
+`/dev/video31` "Document camera" (on-demand U70+ pipeline), which the Room
+Controller feeds and Chromium lists as webcams (the firmware's
+`etc/modprobe.d/smartroom-network-camera.conf`). It is
 built for exactly the `linux-aurora` in the same repository, against that
 kernel's headers (`build-packages`).
 `smartroom/network-camera-check` makes `build-packages` stop on a module built
